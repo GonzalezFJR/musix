@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import json
 import os
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile, status
 
 from ..audio.engines import engine_ids, get_engine, list_engines
 from ..audio.runner import run_job
-from ..deps import CurrentUser, Repos
+from ..deps import ExperimentalUser, Repos
 from ..models import AudioJob, utcnow
 from ..schemas import AudioEngineInfo, AudioJobList, AudioJobRead
 from ..storage import audio_input_key, audio_prefix, get_storage
@@ -23,6 +24,17 @@ router = APIRouter(prefix="/api/audio", tags=["audio"])
 
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB
 AUDIO_EXTS = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus", ".aac", ".aiff", ".wma"}
+# yt-dlp acepta cualquier URL (cientos de extractores, incluido el genérico): sin
+# este filtro el worker haría peticiones a hosts arbitrarios, también internos.
+YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
+
+
+def _youtube_url(value: str) -> str:
+    url = value.strip()
+    parts = urlsplit(url)
+    if parts.scheme != "https" or (parts.hostname or "").lower() not in YOUTUBE_HOSTS:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Solo se admiten enlaces https de YouTube")
+    return url
 
 
 def _to_read(job: AudioJob) -> AudioJobRead:
@@ -43,13 +55,13 @@ def _owned(job_id: str, user_id: str, repos) -> AudioJob:
 
 
 @router.get("/engines", response_model=list[AudioEngineInfo])
-def get_engines() -> list[dict]:
+def get_engines(user: ExperimentalUser) -> list[dict]:
     return list_engines()
 
 
 @router.post("/jobs", response_model=AudioJobRead, status_code=status.HTTP_201_CREATED)
 async def create_job(
-    user: CurrentUser,
+    user: ExperimentalUser,
     repos: Repos,
     kind: str = Form(...),
     engine: str = Form(...),
@@ -82,9 +94,10 @@ async def create_job(
         job.source_ref = key
         job.input_filename = file.filename or f"input{ext}"
     elif youtube_url:
+        url = _youtube_url(youtube_url)
         job.source_kind = "youtube"
-        job.source_ref = youtube_url.strip()
-        job.input_filename = youtube_url.strip()
+        job.source_ref = url
+        job.input_filename = url
     else:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Falta el audio: sube un fichero o indica youtube_url")
 
@@ -93,18 +106,18 @@ async def create_job(
 
 
 @router.get("/jobs", response_model=AudioJobList)
-def list_jobs(user: CurrentUser, repos: Repos, cursor: str | None = None, limit: int = 50) -> AudioJobList:
+def list_jobs(user: ExperimentalUser, repos: Repos, cursor: str | None = None, limit: int = 50) -> AudioJobList:
     jobs, next_cursor = repos.jobs.list_for_owner(user.id, limit=min(limit, 100), cursor=cursor)
     return AudioJobList(jobs=[_to_read(j) for j in jobs], next_cursor=next_cursor)
 
 
 @router.get("/jobs/{job_id}", response_model=AudioJobRead)
-def get_job(job_id: str, user: CurrentUser, repos: Repos) -> AudioJobRead:
+def get_job(job_id: str, user: ExperimentalUser, repos: Repos) -> AudioJobRead:
     return _to_read(_owned(job_id, user.id, repos))
 
 
 @router.post("/jobs/{job_id}/run", response_model=AudioJobRead)
-def run_now(job_id: str, user: CurrentUser, repos: Repos) -> AudioJobRead:
+def run_now(job_id: str, user: ExperimentalUser, repos: Repos) -> AudioJobRead:
     """Ejecuta el job de forma síncrona (útil en dev sin worker, y en tests)."""
     job = _owned(job_id, user.id, repos)
     if job.status == "running":
@@ -115,7 +128,7 @@ def run_now(job_id: str, user: CurrentUser, repos: Repos) -> AudioJobRead:
 
 
 @router.get("/jobs/{job_id}/outputs/{name}")
-def download_output(job_id: str, name: str, user: CurrentUser, repos: Repos) -> Response:
+def download_output(job_id: str, name: str, user: ExperimentalUser, repos: Repos) -> Response:
     job = _owned(job_id, user.id, repos)
     output = next((o for o in job.outputs if o["name"] == name), None)
     if output is None:
@@ -132,7 +145,7 @@ def download_output(job_id: str, name: str, user: CurrentUser, repos: Repos) -> 
 
 
 @router.post("/jobs/{job_id}/to-project", status_code=status.HTTP_201_CREATED)
-def to_project(job_id: str, user: CurrentUser, repos: Repos) -> dict:
+def to_project(job_id: str, user: ExperimentalUser, repos: Repos) -> dict:
     """Convierte el MIDI de un job de transcripción en un proyecto Musix editable."""
     from .projects import build_project_from_midi
 
@@ -150,7 +163,7 @@ def to_project(job_id: str, user: CurrentUser, repos: Repos) -> dict:
 
 
 @router.delete("/jobs/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_job(job_id: str, user: CurrentUser, repos: Repos) -> None:
+def delete_job(job_id: str, user: ExperimentalUser, repos: Repos) -> None:
     job = _owned(job_id, user.id, repos)
     get_storage().delete_prefix(audio_prefix(user.id, job.id))
     repos.jobs.delete(job)

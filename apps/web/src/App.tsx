@@ -1,20 +1,26 @@
+import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 
 import { useAuth } from "./auth/AuthContext";
 import { usePublicConfig } from "./config/PublicConfigContext";
-import AdminPanelPage from "./pages/AdminPanelPage";
-import AudioLabPage from "./pages/AudioLabPage";
-import AuthCallbackPage from "./pages/AuthCallbackPage";
-import ContactPage from "./pages/ContactPage";
-import DashboardPage from "./pages/DashboardPage";
-import DocsPage from "./pages/DocsPage";
-import EditorPage from "./pages/EditorPage";
-import ForgotPasswordPage from "./pages/ForgotPasswordPage";
 import LandingPage from "./pages/LandingPage";
 import LoginPage from "./pages/LoginPage";
-import RegisterPage from "./pages/RegisterPage";
-import ResetPasswordPage from "./pages/ResetPasswordPage";
-import SettingsPage from "./pages/SettingsPage";
+
+// El resto de páginas se cargan bajo demanda: la landing y el login no arrastran
+// el editor (AlphaTab) ni el panel de admin en la primera descarga.
+const AdminPanelPage = lazy(() => import("./pages/AdminPanelPage"));
+const AudioLabPage = lazy(() => import("./pages/AudioLabPage"));
+const AuthCallbackPage = lazy(() => import("./pages/AuthCallbackPage"));
+const ContactPage = lazy(() => import("./pages/ContactPage"));
+const DashboardPage = lazy(() => import("./pages/DashboardPage"));
+const DocsPage = lazy(() => import("./pages/DocsPage"));
+const EditorPage = lazy(() => import("./pages/EditorPage"));
+const ForgotPasswordPage = lazy(() => import("./pages/ForgotPasswordPage"));
+const GuestEditorPage = lazy(() => import("./pages/GuestEditorPage"));
+const InvitePage = lazy(() => import("./pages/InvitePage"));
+const RegisterPage = lazy(() => import("./pages/RegisterPage"));
+const ResetPasswordPage = lazy(() => import("./pages/ResetPasswordPage"));
+const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 
 function Loading() {
   return <div className="flex h-full items-center justify-center text-slate-400">Cargando…</div>;
@@ -41,8 +47,18 @@ function AdminProtected({ children }: { children: JSX.Element }) {
   return user.role === "admin" ? children : <Navigate to="/" replace />;
 }
 
+// Funciones experimentales de backend (Audio Lab…): de momento solo admins. El
+// backend lo exige de verdad (403); aquí solo evitamos enseñar una pantalla inútil.
+function ExperimentalProtected({ children }: { children: JSX.Element }) {
+  const { user, loading } = useAuth();
+  if (loading) return <Loading />;
+  if (!user) return <Navigate to="/landing" replace />;
+  return user.experimental ? children : <Navigate to="/" replace />;
+}
+
 export default function App() {
   return (
+    <Suspense fallback={<Loading />}>
     <Routes>
       {/* Públicas */}
       <Route path="/landing" element={<AuthRoute><LandingPage /></AuthRoute>} />
@@ -50,6 +66,9 @@ export default function App() {
       <Route path="/register" element={<AuthRoute><RegisterPage /></AuthRoute>} />
       <Route path="/forgot-password" element={<AuthRoute><ForgotPasswordPage /></AuthRoute>} />
       <Route path="/reset-password" element={<AuthRoute><ResetPasswordPage /></AuthRoute>} />
+      <Route path="/invite" element={<AuthRoute><InvitePage /></AuthRoute>} />
+      {/* Editor sin cuenta: todo ocurre en el navegador, nada llega al servidor. */}
+      <Route path="/try" element={<GuestEditorPage />} />
       <Route path="/contact" element={<ContactPage />} />
       <Route path="/auth/callback" element={<AuthCallbackPage />} />
 
@@ -81,9 +100,9 @@ export default function App() {
       <Route
         path="/audiolab"
         element={
-          <Protected>
+          <ExperimentalProtected>
             <AudioLabPage />
-          </Protected>
+          </ExperimentalProtected>
         }
       />
       <Route
@@ -104,5 +123,6 @@ export default function App() {
       />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </Suspense>
   );
 }

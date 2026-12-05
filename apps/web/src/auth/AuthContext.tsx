@@ -13,6 +13,13 @@ interface AuthState {
     captchaToken: string,
     profile?: Omit<ProfileUpdate, "theme" | "preferences">,
   ) => Promise<void>;
+  // Crea la cuenta de un invitado (enlace del email) y abre sesión.
+  acceptInvitation: (data: {
+    email: string;
+    token: string;
+    password: string;
+    display_name?: string;
+  }) => Promise<void>;
   // Adopta un token (p. ej. el devuelto por el callback de Google) y carga el usuario.
   adoptToken: (token: string) => Promise<void>;
   updateProfile: (data: ProfileUpdate) => Promise<User>;
@@ -58,6 +65,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await login(email, password);
   }
 
+  async function acceptInvitation(data: {
+    email: string;
+    token: string;
+    password: string;
+    display_name?: string;
+  }) {
+    await api.acceptInvitation(data);
+    adopt(await api.me());
+  }
+
   async function adoptToken(token: string) {
     setToken(token);
     adopt(await api.me());
@@ -76,7 +93,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, loading, login, register, adoptToken, updateProfile, logout }}
+      value={{ user, loading, login, register, acceptInvitation, adoptToken, updateProfile, logout }}
     >
       {children}
     </AuthContext.Provider>

@@ -14,6 +14,7 @@ Tipos de item (atributo `type`):
   project         pk=USER#{owner}         sk=PROJECT#{id}
   login_event     pk=USER#{uid}           sk=LOGIN#{ulid}
   reset_token     pk=RESET#{token}        sk=RESET        (TTL nativo)
+  invitation      pk=INVITE#{email}       sk=INVITE       (TTL nativo; GSI1 "INVITES")
   contact         pk=CONTACT              sk=MSG#{ulid}
   stats           pk=STATS                sk=GLOBAL       (contadores ADD)
 """
@@ -35,10 +36,12 @@ from ..models import (
     ContactMessage,
     Folder,
     GlobalStats,
+    Invitation,
     LoginEvent,
     PasswordResetToken,
     Project,
     User,
+    normalize_role,
 )
 
 
@@ -77,6 +80,19 @@ def _email_key(email: str) -> str:
     return email.strip().lower()
 
 
+def _query_all(table, **kwargs) -> list[dict]:
+    """`query` siguiendo la paginación: DynamoDB corta cada respuesta en 1 MB, así
+    que un solo `query` trunca en silencio los listados grandes."""
+    items: list[dict] = []
+    while True:
+        resp = table.query(**kwargs)
+        items.extend(resp.get("Items", []))
+        last = resp.get("LastEvaluatedKey")
+        if not last:
+            return items
+        kwargs["ExclusiveStartKey"] = last
+
+
 # ── User ─────────────────────────────────────────────────────────
 def _user_item(u: User) -> dict:
     item = {
@@ -111,7 +127,7 @@ def _user_from_item(it: dict) -> User:
         email=it["email"],
         hashed_password=it.get("hashed_password", ""),
         display_name=it.get("display_name", ""),
-        role=it.get("role", "free"),
+        role=it.get("role", "standard"),
         author_name=it.get("author_name", ""),
         first_name=it.get("first_name", ""),
         last_name=it.get("last_name", ""),
@@ -185,9 +201,9 @@ class _DynamoUserRepository:
 
     def delete(self, user: User) -> None:
         # Borra todos los items bajo USER#{id} (perfil, carpetas, proyectos, logins).
-        resp = self._t.query(KeyConditionExpression=Key("pk").eq(f"USER#{user.id}"))
+        items = _query_all(self._t, KeyConditionExpression=Key("pk").eq(f"USER#{user.id}"))
         with self._t.batch_writer() as batch:
-            for it in resp.get("Items", []):
+            for it in items:
                 batch.delete_item(Key={"pk": it["pk"], "sk": it["sk"]})
         self._t.delete_item(Key={"pk": f"EMAIL#{_email_key(user.email)}", "sk": "EMAIL"})
         if user.google_sub:
@@ -245,10 +261,11 @@ class _DynamoFolderRepository:
         self._t = table
 
     def list_for_owner(self, owner_id: str) -> list[Folder]:
-        resp = self._t.query(
-            KeyConditionExpression=Key("pk").eq(f"USER#{owner_id}") & Key("sk").begins_with("FOLDER#")
+        items = _query_all(
+            self._t,
+            KeyConditionExpression=Key("pk").eq(f"USER#{owner_id}") & Key("sk").begins_with("FOLDER#"),
         )
-        folders = [_folder_from_item(it) for it in resp.get("Items", [])]
+        folders = [_folder_from_item(it) for it in items]
         folders.sort(key=lambda f: f.name.lower())
         return folders
 
@@ -314,10 +331,11 @@ class _DynamoProjectRepository:
         self._t = table
 
     def list_for_owner(self, owner_id: str) -> list[Project]:
-        resp = self._t.query(
-            KeyConditionExpression=Key("pk").eq(f"USER#{owner_id}") & Key("sk").begins_with("PROJECT#")
+        items = _query_all(
+            self._t,
+            KeyConditionExpression=Key("pk").eq(f"USER#{owner_id}") & Key("sk").begins_with("PROJECT#"),
         )
-        projects = [_project_from_item(it) for it in resp.get("Items", [])]
+        projects = [_project_from_item(it) for it in items]
         projects.sort(key=lambda p: _iso(p.updated_at) or "", reverse=True)
         return projects
 
@@ -352,11 +370,12 @@ class _DynamoProjectRepository:
     def reassign_folder(
         self, from_folder_id: str, to_folder_id: Optional[str], owner_id: str
     ) -> None:
-        resp = self._t.query(
+        items = _query_all(
+            self._t,
             IndexName="GSI3",
             KeyConditionExpression=Key("gsi3pk").eq(f"USER#{owner_id}#FOLDER#{from_folder_id}"),
         )
-        for it in resp.get("Items", []):
+        for it in items:
             project = _project_from_item(it)
             project.folder_id = to_folder_id
             self._t.put_item(Item=_project_item(project))
@@ -441,6 +460,59 @@ class _DynamoResetTokenRepository:
 
     def delete(self, token: str) -> None:
         self._t.delete_item(Key={"pk": f"RESET#{token}", "sk": "RESET"})
+
+
+# ── Invitaciones ─────────────────────────────────────────────────
+class _DynamoInvitationRepository:
+    def __init__(self, table):
+        self._t = table
+
+    @staticmethod
+    def _from_item(it: dict) -> Invitation:
+        return Invitation(
+            email=it["email"],
+            token_hash=it["token_hash"],
+            role=normalize_role(it.get("role")),
+            invited_by=it.get("invited_by", ""),
+            created_at=_dt(it.get("created_at")),
+            expires_at=_dt(it["expires_at"]),
+        )
+
+    def put(self, invitation: Invitation) -> Invitation:
+        self._t.put_item(
+            Item={
+                "pk": f"INVITE#{_email_key(invitation.email)}",
+                "sk": "INVITE",
+                "type": "invitation",
+                "gsi1pk": "INVITES",
+                "gsi1sk": f"{_iso(invitation.created_at)}#{_email_key(invitation.email)}",
+                "email": invitation.email,
+                "token_hash": invitation.token_hash,
+                "role": invitation.role,
+                "invited_by": invitation.invited_by,
+                "created_at": _iso(invitation.created_at),
+                "expires_at": _iso(invitation.expires_at),
+                "ttl": int(invitation.expires_at.timestamp()),
+            }
+        )
+        return invitation
+
+    def get(self, email: str) -> Optional[Invitation]:
+        resp = self._t.get_item(Key={"pk": f"INVITE#{_email_key(email)}", "sk": "INVITE"})
+        it = resp.get("Item")
+        return self._from_item(it) if it else None
+
+    def delete(self, email: str) -> None:
+        self._t.delete_item(Key={"pk": f"INVITE#{_email_key(email)}", "sk": "INVITE"})
+
+    def list_all(self) -> list[Invitation]:
+        items = _query_all(
+            self._t,
+            IndexName="GSI1",
+            KeyConditionExpression=Key("gsi1pk").eq("INVITES"),
+            ScanIndexForward=False,
+        )
+        return [self._from_item(it) for it in items]
 
 
 # ── Contacto ─────────────────────────────────────────────────────
@@ -537,9 +609,11 @@ class _DynamoStatsRepository:
             user_count=_int(it.get("user_count", 0)),
             project_count=_int(it.get("project_count", 0)),
             users_admin=_int(it.get("users_admin", 0)),
-            users_free=_int(it.get("users_free", 0)),
+            # Los contadores de los roles antiguos (free/invited) cuentan como standard.
+            users_standard=_int(it.get("users_standard", 0))
+            + _int(it.get("users_free", 0))
+            + _int(it.get("users_invited", 0)),
             users_pro=_int(it.get("users_pro", 0)),
-            users_invited=_int(it.get("users_invited", 0)),
         )
 
     def recompute(self) -> GlobalStats:
@@ -550,7 +624,7 @@ class _DynamoStatsRepository:
             for it in resp.get("Items", []):
                 if it.get("type") == "user":
                     stats.user_count += 1
-                    role = it.get("role", "free")
+                    role = normalize_role(it.get("role"))
                     setattr(stats, f"users_{role}", getattr(stats, f"users_{role}", 0) + 1)
                 elif it.get("type") == "project":
                     stats.project_count += 1
@@ -565,9 +639,8 @@ class _DynamoStatsRepository:
                 "user_count": stats.user_count,
                 "project_count": stats.project_count,
                 "users_admin": stats.users_admin,
-                "users_free": stats.users_free,
+                "users_standard": stats.users_standard,
                 "users_pro": stats.users_pro,
-                "users_invited": stats.users_invited,
             }
         )
         return stats
@@ -687,6 +760,7 @@ class DynamoRepositories:
         self.projects = _DynamoProjectRepository(table)
         self.events = _DynamoEventRepository(table)
         self.reset_tokens = _DynamoResetTokenRepository(table)
+        self.invitations = _DynamoInvitationRepository(table)
         self.contacts = _DynamoContactRepository(table)
         self.stats = _DynamoStatsRepository(table)
         self.jobs = _DynamoJobRepository(table)

@@ -25,10 +25,12 @@ from ..models import (
     ContactMessage,
     Folder,
     GlobalStats,
+    Invitation,
     LoginEvent,
     PasswordResetToken,
     Project,
     User,
+    normalize_role,
     utcnow,
 )
 
@@ -39,7 +41,7 @@ CREATE TABLE IF NOT EXISTS users (
     email_key     TEXT NOT NULL UNIQUE,
     hashed_password TEXT NOT NULL DEFAULT '',
     display_name  TEXT NOT NULL DEFAULT '',
-    role          TEXT NOT NULL DEFAULT 'free',
+    role          TEXT NOT NULL DEFAULT 'standard',
     author_name   TEXT NOT NULL DEFAULT '',
     first_name    TEXT NOT NULL DEFAULT '',
     last_name     TEXT NOT NULL DEFAULT '',
@@ -85,6 +87,15 @@ CREATE TABLE IF NOT EXISTS reset_tokens (
     email      TEXT NOT NULL,
     expires_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS invitations (
+    email_key  TEXT PRIMARY KEY,
+    email      TEXT NOT NULL,
+    token_hash TEXT NOT NULL,
+    role       TEXT NOT NULL DEFAULT 'standard',
+    invited_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS contacts (
     id         TEXT PRIMARY KEY,
     name       TEXT NOT NULL,
@@ -117,9 +128,8 @@ CREATE TABLE IF NOT EXISTS stats (
     user_count    INTEGER NOT NULL DEFAULT 0,
     project_count INTEGER NOT NULL DEFAULT 0,
     users_admin   INTEGER NOT NULL DEFAULT 0,
-    users_free    INTEGER NOT NULL DEFAULT 0,
-    users_pro     INTEGER NOT NULL DEFAULT 0,
-    users_invited INTEGER NOT NULL DEFAULT 0
+    users_standard INTEGER NOT NULL DEFAULT 0,
+    users_pro     INTEGER NOT NULL DEFAULT 0
 );
 INSERT OR IGNORE INTO stats(pk) VALUES ('GLOBAL');
 """
@@ -164,7 +174,7 @@ class _UserRepository:
             email=r["email"],
             hashed_password=r["hashed_password"] or "",
             display_name=r["display_name"] or "",
-            role=r["role"] or "free",
+            role=r["role"] or "standard",
             author_name=r["author_name"] or "",
             first_name=r["first_name"] or "",
             last_name=r["last_name"] or "",
@@ -495,6 +505,51 @@ class _ResetTokenRepository:
             self._db.conn.execute("DELETE FROM reset_tokens WHERE token = ?", (token,))
 
 
+class _InvitationRepository:
+    def __init__(self, db: "_Db"):
+        self._db = db
+
+    @staticmethod
+    def _from_row(r: sqlite3.Row) -> Invitation:
+        return Invitation(
+            email=r["email"], token_hash=r["token_hash"], role=normalize_role(r["role"]),
+            invited_by=r["invited_by"] or "", created_at=_dt(r["created_at"]),
+            expires_at=_dt(r["expires_at"]),
+        )
+
+    def put(self, invitation: Invitation) -> Invitation:
+        with self._db.lock, self._db.conn:
+            self._db.conn.execute(
+                "INSERT OR REPLACE INTO invitations "
+                "(email_key, email, token_hash, role, invited_by, created_at, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (_email_key(invitation.email), invitation.email, invitation.token_hash,
+                 invitation.role, invitation.invited_by, _iso(invitation.created_at),
+                 _iso(invitation.expires_at)),
+            )
+        return invitation
+
+    def get(self, email: str) -> Optional[Invitation]:
+        with self._db.lock:
+            row = self._db.conn.execute(
+                "SELECT * FROM invitations WHERE email_key = ?", (_email_key(email),)
+            ).fetchone()
+        return self._from_row(row) if row else None
+
+    def delete(self, email: str) -> None:
+        with self._db.lock, self._db.conn:
+            self._db.conn.execute(
+                "DELETE FROM invitations WHERE email_key = ?", (_email_key(email),)
+            )
+
+    def list_all(self) -> list[Invitation]:
+        with self._db.lock:
+            rows = self._db.conn.execute(
+                "SELECT * FROM invitations ORDER BY created_at DESC"
+            ).fetchall()
+        return [self._from_row(r) for r in rows]
+
+
 class _ContactRepository:
     def __init__(self, db: "_Db"):
         self._db = db
@@ -550,9 +605,8 @@ class _StatsRepository:
             user_count=int(row["user_count"] or 0),
             project_count=int(row["project_count"] or 0),
             users_admin=int(row["users_admin"] or 0),
-            users_free=int(row["users_free"] or 0),
+            users_standard=int(row["users_standard"] or 0),
             users_pro=int(row["users_pro"] or 0),
-            users_invited=int(row["users_invited"] or 0),
         )
 
     def recompute(self) -> GlobalStats:
@@ -562,17 +616,16 @@ class _StatsRepository:
                 "SELECT role, COUNT(*) AS c FROM users GROUP BY role"
             ).fetchall():
                 stats.user_count += count
-                attr = f"users_{role}"
-                if hasattr(stats, attr):
-                    setattr(stats, attr, getattr(stats, attr) + count)
+                attr = f"users_{normalize_role(role)}"
+                setattr(stats, attr, getattr(stats, attr) + count)
             stats.project_count = self._db.conn.execute(
                 "SELECT COUNT(*) FROM projects"
             ).fetchone()[0]
             self._db.conn.execute(
                 """UPDATE stats SET user_count = ?, project_count = ?, users_admin = ?,
-                    users_free = ?, users_pro = ?, users_invited = ? WHERE pk = 'GLOBAL'""",
+                    users_standard = ?, users_pro = ? WHERE pk = 'GLOBAL'""",
                 (stats.user_count, stats.project_count, stats.users_admin,
-                 stats.users_free, stats.users_pro, stats.users_invited),
+                 stats.users_standard, stats.users_pro),
             )
         return stats
 
@@ -690,7 +743,7 @@ class _Db:
     """
 
     # Sufijos válidos de columna por rol (defensa frente a roles inesperados).
-    _ROLE_COLUMNS = {"admin", "free", "pro", "invited"}
+    _ROLE_COLUMNS = {"admin", "standard", "pro"}
 
     def __init__(self, path: Path):
         path = Path(path)
@@ -702,6 +755,17 @@ class _Db:
         self.lock = threading.Lock()
         with self.conn:
             self.conn.executescript(_SCHEMA)
+            self._migrate()
+
+    def _migrate(self) -> None:
+        """Ajusta BDs creadas con el esquema anterior (roles free/invited)."""
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(stats)")}
+        if "users_standard" not in cols:
+            self.conn.execute("ALTER TABLE stats ADD COLUMN users_standard INTEGER NOT NULL DEFAULT 0")
+            legacy = " + ".join(c for c in ("users_free", "users_invited") if c in cols)
+            if legacy:
+                self.conn.execute(f"UPDATE stats SET users_standard = {legacy}")
+        self.conn.execute("UPDATE users SET role = 'standard' WHERE role IN ('free', 'invited')")
 
     def bump(
         self, user_delta: int = 0, project_delta: int = 0,
@@ -736,6 +800,7 @@ class SqliteRepositories:
         self.projects = _ProjectRepository(db)
         self.events = _EventRepository(db)
         self.reset_tokens = _ResetTokenRepository(db)
+        self.invitations = _InvitationRepository(db)
         self.contacts = _ContactRepository(db)
         self.stats = _StatsRepository(db)
         self.jobs = _JobRepository(db)

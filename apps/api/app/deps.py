@@ -1,8 +1,9 @@
 from typing import Annotated, Optional
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 
+from .access import has_experimental_access, is_superadmin
 from .config import get_settings
 from .db import Repositories, get_repositories
 from .models import User
@@ -74,21 +75,37 @@ def require_admin(user: Annotated[User, Depends(get_current_user)]) -> User:
     return user
 
 
-# El render de audio (FluidSynth/sfizz + ffmpeg) es lo único intensivo del backend,
-# así que se reserva a cuentas de pago y administradores.
-RENDER_ROLES = ("pro", "admin")
+def require_superadmin(user: Annotated[User, Depends(get_current_user)]) -> User:
+    if not is_superadmin(user):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Se requiere ser superadministrador")
+    return user
 
 
-def require_render_access(user: Annotated[User, Depends(get_current_user)]) -> User:
-    if user.role not in RENDER_ROLES:
+def require_experimental(user: Annotated[User, Depends(get_current_user)]) -> User:
+    """Funciones EXPERIMENTALES: todo lo que ejecuta trabajo en el backend (render
+    MP3, Audio Lab, Score API, conversión MIDI). De momento, solo administradores;
+    el resto de cuentas usa únicamente lo que corre en el navegador."""
+    if not has_experimental_access(user):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
-            "El render de audio está disponible para cuentas Pro.",
+            "Función experimental: de momento solo está disponible para administradores.",
         )
     return user
 
 
+def client_ip(request: Request) -> Optional[str]:
+    """IP del cliente. Detrás del edge se toma de la cabecera de confianza
+    configurada (CLIENT_IP_HEADER, p. ej. X-Real-IP fijada por nginx)."""
+    header = get_settings().client_ip_header
+    if header:
+        value = request.headers.get(header, "").split(",")[0].strip()
+        if value:
+            return value
+    return request.client.host if request.client else None
+
+
 CurrentUser = Annotated[User, Depends(get_current_user)]
 AdminUser = Annotated[User, Depends(require_admin)]
-RenderUser = Annotated[User, Depends(require_render_access)]
+SuperAdminUser = Annotated[User, Depends(require_superadmin)]
+ExperimentalUser = Annotated[User, Depends(require_experimental)]
 Repos = Annotated[Repositories, Depends(get_repos)]

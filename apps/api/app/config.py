@@ -26,8 +26,26 @@ class Settings(BaseSettings):
     admin_username: Optional[str] = None
     admin_password: Optional[str] = None
 
-    # ── Registro / flujo público ──────────────────────────────────
-    allow_registration: bool = True
+    # ── Registro / acceso ─────────────────────────────────────────
+    # Registro público CERRADO por defecto: las cuentas se crean por invitación
+    # de un admin (o son superadmins). Poner a true reabre /api/auth/register y
+    # el alta automática con Google.
+    allow_registration: bool = False
+    # Emails (coma-separados) de los superadmins: siempre son admin, no se pueden
+    # degradar ni borrar, y son los únicos que pueden nombrar otros admins. Pueden
+    # entrar con Google aunque no exista aún su cuenta (se crea como admin).
+    superadmin_emails: str = ""
+    # Caducidad de las invitaciones.
+    invitation_ttl_days: int = 14
+    # Roles con acceso a las funciones EXPERIMENTALES de backend (render MP3,
+    # Audio Lab, Score API, conversión MIDI). Coma-separados.
+    experimental_roles: str = "admin"
+    # Cabecera con la IP real del cliente cuando hay un proxy de confianza delante
+    # (en producción el nginx de la EC2 fija X-Real-IP). Vacío = IP del socket.
+    client_ip_header: str = ""
+    # Freno de fuerza bruta en el login: nº de fallos permitidos por ventana.
+    login_max_failures: int = 8
+    login_failure_window_seconds: int = 900
     # URL pública del frontend (para enlaces de email y redirect de OAuth).
     public_base_url: str = "http://localhost:5173"
     # Orígenes permitidos por CORS (coma-separados).
@@ -89,6 +107,17 @@ class Settings(BaseSettings):
     @property
     def cors_origins(self) -> list[str]:
         return [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
+
+    @property
+    def superadmins(self) -> frozenset[str]:
+        emails = {e.strip().lower() for e in self.superadmin_emails.split(",") if e.strip()}
+        if self.admin_username:
+            emails.add(self.admin_username.strip().lower())
+        return frozenset(emails)
+
+    @property
+    def experimental_role_set(self) -> frozenset[str]:
+        return frozenset(r.strip().lower() for r in self.experimental_roles.split(",") if r.strip())
 
     @property
     def google_enabled(self) -> bool:

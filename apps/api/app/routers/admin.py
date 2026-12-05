@@ -1,11 +1,18 @@
+from datetime import timedelta
 from typing import Optional
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Query, status
 
+from ..access import is_superadmin, is_superadmin_email
+from ..config import get_settings
 from ..deps import AdminUser, Repos
-from ..models import ROLES
+from ..models import ROLES, Invitation, User, utcnow
 from ..schemas import (
     AdminContactList,
+    AdminInvitationCreate,
+    AdminInvitationCreated,
+    AdminInvitationRead,
     AdminStats,
     AdminUserDetail,
     AdminUserList,
@@ -15,9 +22,20 @@ from ..schemas import (
     LoginEventRead,
     ProjectSummary,
 )
+from ..security import hash_token, new_reset_token
+from ..services.email import send_mail
 from ..storage import get_storage
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
+settings = get_settings()
+
+
+def _require_superadmin_for_admin_role(actor: User) -> None:
+    """Nombrar, degradar, invitar o borrar administradores es cosa del superadmin."""
+    if not is_superadmin(actor):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "Solo el superadministrador puede gestionar administradores"
+        )
 
 
 @router.get("/stats", response_model=AdminStats)
@@ -47,6 +65,7 @@ def admin_list_users(
                 email=u.email,
                 display_name=u.display_name,
                 role=u.role,
+                is_superadmin=is_superadmin(u),
                 project_count=u.project_count,
                 last_login=last.created_at if last else None,
                 created_at=u.created_at,
@@ -67,6 +86,7 @@ def admin_get_user(user_id: str, admin: AdminUser, repos: Repos) -> AdminUserDet
         email=user.email,
         display_name=user.display_name,
         role=user.role,
+        is_superadmin=is_superadmin(user),
         project_count=user.project_count,
         last_login=last.created_at if last else None,
         created_at=user.created_at,
@@ -86,9 +106,15 @@ def admin_update_user(
     if user is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Usuario no encontrado")
     old_role = user.role
-    if data.role is not None:
+    if data.role is not None and data.role != old_role:
         if data.role not in ROLES:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Rol no válido")
+        if is_superadmin(user):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "El rol del superadministrador no se puede cambiar"
+            )
+        if "admin" in (data.role, old_role):
+            _require_superadmin_for_admin_role(admin)
         user.role = data.role
     if data.display_name is not None:
         user.display_name = data.display_name
@@ -105,8 +131,75 @@ def admin_delete_user(user_id: str, admin: AdminUser, repos: Repos) -> None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Usuario no encontrado")
     if user.id == admin.id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No puedes borrarte a ti mismo")
+    if is_superadmin(user):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "El superadministrador no se puede borrar")
+    if user.role == "admin":
+        _require_superadmin_for_admin_role(admin)
     repos.users.delete(user)
     get_storage().delete_prefix(f"users/{user.id}")
+
+
+# ── Invitaciones (única vía de alta mientras el registro esté cerrado) ──
+def _invitation_read(inv: Invitation) -> AdminInvitationRead:
+    return AdminInvitationRead(
+        email=inv.email,
+        role=inv.role,
+        invited_by=inv.invited_by,
+        created_at=inv.created_at,
+        expires_at=inv.expires_at,
+        expired=inv.expires_at < utcnow(),
+    )
+
+
+@router.get("/invitations", response_model=list[AdminInvitationRead])
+def admin_list_invitations(admin: AdminUser, repos: Repos) -> list[AdminInvitationRead]:
+    return [_invitation_read(i) for i in repos.invitations.list_all()]
+
+
+@router.post(
+    "/invitations", response_model=AdminInvitationCreated, status_code=status.HTTP_201_CREATED
+)
+def admin_create_invitation(
+    data: AdminInvitationCreate, admin: AdminUser, repos: Repos
+) -> AdminInvitationCreated:
+    """Invita a un email. Si ya tenía una invitación pendiente, se reemplaza (el
+    enlace anterior deja de valer). Devuelve el enlace por si el correo no llega."""
+    if data.role not in ROLES:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Rol no válido")
+    if data.role == "admin" or is_superadmin_email(data.email):
+        _require_superadmin_for_admin_role(admin)
+    if repos.users.get_by_email(data.email) is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Ya existe una cuenta con ese email")
+
+    token = new_reset_token()
+    invitation = repos.invitations.put(
+        Invitation(
+            email=str(data.email),
+            token_hash=hash_token(token),
+            role=data.role,
+            invited_by=admin.id,
+            expires_at=utcnow() + timedelta(days=settings.invitation_ttl_days),
+        )
+    )
+    query = urlencode({"email": invitation.email, "token": token})
+    invite_url = f"{settings.public_base_url.rstrip('/')}/invite?{query}"
+    sent = send_mail(
+        invitation.email,
+        "Te han invitado a Musix",
+        f"<p>Tienes una invitación para crear tu cuenta en Musix, el editor de "
+        f"partituras y tablatura en el navegador.</p>"
+        f'<p><a href="{invite_url}">Crear mi cuenta</a> '
+        f"(el enlace caduca en {settings.invitation_ttl_days} días).</p>"
+        f"<p>Si no esperabas este mensaje, puedes ignorarlo.</p>",
+    )
+    return AdminInvitationCreated(
+        **_invitation_read(invitation).model_dump(), invite_url=invite_url, email_sent=sent
+    )
+
+
+@router.delete("/invitations/{email}", status_code=status.HTTP_204_NO_CONTENT)
+def admin_delete_invitation(email: str, admin: AdminUser, repos: Repos) -> None:
+    repos.invitations.delete(email)
 
 
 @router.get("/contacts", response_model=AdminContactList)

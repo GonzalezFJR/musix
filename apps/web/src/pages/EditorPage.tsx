@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import ScoreViewer from "../components/ScoreViewer";
 import Icon from "../components/ui/Icon";
 import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
-import { api, type Project } from "../lib/api";
+import { api, ApiError, type Project } from "../lib/api";
 
 export default function EditorPage() {
   const { id } = useParams();
@@ -18,10 +18,14 @@ export default function EditorPage() {
   // El visor puede cargar una partitura por su cuenta (proyecto vacío + subida),
   // así que confiamos en su aviso además de en source/scoreData iniciales.
   const [viewerHasScore, setViewerHasScore] = useState(false);
+  // ETag de la partitura tal como está en el servidor según este editor. Se envía
+  // al guardar para no pisar cambios hechos desde otra pestaña o por la API.
+  const etagRef = useRef<string | null>(null);
 
   async function load() {
     const p = await api.getProject(projectId);
     setProject(p);
+    etagRef.current = p.etag;
     // Prioridad: formato propio guardado > fichero original importado.
     if (p.score && Object.keys(p.score).length > 0) {
       setScoreData(p.score);
@@ -40,13 +44,34 @@ export default function EditorPage() {
   }, [projectId]);
 
   async function handleSave(json: Record<string, unknown>) {
-    const updated = await api.updateProject(projectId, { score: json });
-    setProject(updated);
+    setError(null);
+    let saved;
+    try {
+      saved = await api.updateProject(projectId, { score: json, expected_etag: etagRef.current });
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.status !== 409) {
+        setError("No se pudo guardar. Comprueba la conexión y vuelve a intentarlo.");
+        throw err;
+      }
+      // La partitura cambió en el servidor desde que se abrió aquí.
+      const overwrite = window.confirm(
+        "Esta partitura se ha modificado en otro sitio (otra pestaña o la API) desde que la abriste.\n\n" +
+          "Aceptar: guardar tu versión y descartar esos cambios.\n" +
+          "Cancelar: no guardar (recarga la página para ver la versión del servidor).",
+      );
+      if (!overwrite) {
+        setError("No se ha guardado: hay una versión más reciente en el servidor.");
+        throw err;
+      }
+      saved = await api.updateProject(projectId, { score: json });
+    }
+    etagRef.current = saved.etag;
+    setProject((p) => (p ? { ...p, ...saved } : p));
   }
 
   async function handleUpdateMeta(data: { title?: string; description?: string }) {
-    const updated = await api.updateProject(projectId, data);
-    setProject(updated);
+    const saved = await api.updateProject(projectId, data);
+    setProject((p) => (p ? { ...p, ...saved } : p));
   }
 
   const hasContent = Boolean(scoreData || source) || viewerHasScore;

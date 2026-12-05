@@ -255,11 +255,11 @@ export default function ScoreViewer({
   const { theme } = useTheme();
   const { user } = useAuth();
   // El render de audio del servidor (export a MP3 + instrumentos SFZ, que solo se
-  // tocan en ese render) es la única operación pesada del backend; se reserva a
-  // cuentas Pro/admin. Los instrumentos General MIDI NO entran aquí: se reproducen
-  // en el navegador (AlphaSynth) y los puede usar cualquiera. El backend exige el
-  // permiso de verdad (403); aquí solo ocultamos lo vetado.
-  const canRenderAudio = user?.role === "pro" || user?.role === "admin";
+  // tocan en ese render) corre en el backend: es experimental y de momento solo
+  // para admins. Los instrumentos General MIDI NO entran aquí: se reproducen en
+  // el navegador (AlphaSynth) y los puede usar cualquiera, también sin cuenta. El
+  // backend exige el permiso de verdad (403); aquí solo ocultamos lo vetado.
+  const canRenderAudio = Boolean(user?.experimental);
   const containerRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const apiRef = useRef<alphaTab.AlphaTabApi | null>(null);
@@ -2363,6 +2363,10 @@ export default function ScoreViewer({
       const dt = new Date();
       setSavedAt(`${dt.getHours()}:${String(dt.getMinutes()).padStart(2, "0")}`);
       setDirty(false);
+    } catch (err) {
+      // No se guardó (red, conflicto de versiones…): la página que nos aloja ya
+      // muestra el motivo; aquí la partitura sigue marcada como "sin guardar".
+      console.warn("[guardar]", err);
     } finally {
       setSaving(false);
     }

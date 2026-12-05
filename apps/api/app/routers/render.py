@@ -15,7 +15,7 @@ from fastapi import APIRouter, Form, HTTPException, Response, UploadFile, status
 
 from ..catalog import attribution_for, resolve_sfz_path, soundfont_path
 from ..config import get_settings
-from ..deps import RenderUser
+from ..deps import ExperimentalUser
 
 router = APIRouter(prefix="/api/render", tags=["render"])
 settings = get_settings()
@@ -58,7 +58,7 @@ def _run(cmd: list[str], what: str) -> None:
 
 @router.post("/mp3")
 def render_mp3(
-    user: RenderUser,
+    user: ExperimentalUser,
     midi: list[UploadFile],
     instruments: str = Form("[]"),
     bitrate: str = Form("192k"),

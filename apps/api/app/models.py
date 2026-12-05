@@ -9,7 +9,7 @@ La (de)serialización item↔modelo de DynamoDB vive en `app/db/dynamo.py`.
 from datetime import datetime, timezone
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .ids import new_id
 
@@ -19,12 +19,25 @@ def utcnow() -> datetime:
 
 
 # Roles de usuario.
-#   admin   — acceso total: panel de admin + uso normal de la app.
-#   free    — cuenta gratuita (por defecto).
-#   pro     — cuenta de pago (render de audio).
-#   invited — invitado / colaborador con acceso limitado.
-ROLES = ("admin", "free", "pro", "invited")
-DEFAULT_ROLE = "free"
+#   admin    — acceso total: panel de admin + funciones experimentales de backend.
+#   standard — cuenta normal (por defecto al aceptar una invitación): todo lo que
+#              corre en el navegador + guardar proyectos y carpetas.
+#   pro      — reservado para cuentas de pago. Hoy tiene los mismos permisos que
+#              `standard`: las funciones de backend son experimentales y solo-admin.
+# El "superadmin" no es un rol: es un admin cuyo email está en SUPERADMIN_EMAILS
+# (o es el ADMIN_USERNAME sembrado). Ver `app/access.py`.
+ROLES = ("admin", "standard", "pro")
+DEFAULT_ROLE = "standard"
+# Roles antiguos que aún pueden estar persistidos → rol actual.
+LEGACY_ROLES = {"free": "standard", "invited": "standard"}
+
+
+def normalize_role(role: object) -> str:
+    """Mapea roles antiguos/desconocidos a uno válido (por defecto, `standard`)."""
+    value = str(role or "").strip().lower()
+    value = LEGACY_ROLES.get(value, value)
+    return value if value in ROLES else DEFAULT_ROLE
+
 
 # Modos de tema visual.
 THEMES = ("light", "normal", "dark")
@@ -55,6 +68,26 @@ class User(BaseModel):
     project_count: int = 0
 
     created_at: datetime = Field(default_factory=utcnow)
+
+    @field_validator("role", mode="before")
+    @classmethod
+    def _normalize_role(cls, value: object) -> str:
+        return normalize_role(value)
+
+
+class Invitation(BaseModel):
+    """Invitación pendiente para crear una cuenta (el registro público está cerrado).
+
+    Una por email. El token viaja solo en el enlace enviado al invitado; aquí se
+    guarda su hash. Caduca en `expires_at` (TTL nativo en DynamoDB).
+    """
+
+    email: str
+    token_hash: str
+    role: str = DEFAULT_ROLE
+    invited_by: str = ""  # id del admin que invita
+    created_at: datetime = Field(default_factory=utcnow)
+    expires_at: datetime
 
 
 class Folder(BaseModel):
@@ -152,6 +185,5 @@ class GlobalStats(BaseModel):
     user_count: int = 0
     project_count: int = 0
     users_admin: int = 0
-    users_free: int = 0
+    users_standard: int = 0
     users_pro: int = 0
-    users_invited: int = 0

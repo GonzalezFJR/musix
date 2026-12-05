@@ -13,6 +13,7 @@ from ..models import (
     ContactMessage,
     Folder,
     GlobalStats,
+    Invitation,
     LoginEvent,
     PasswordResetToken,
     Project,
@@ -62,6 +63,14 @@ class ResetTokenRepository(Protocol):
     def delete(self, token: str) -> None: ...
 
 
+class InvitationRepository(Protocol):
+    # Una invitación por email: `put` crea o reemplaza la pendiente.
+    def put(self, invitation: Invitation) -> Invitation: ...
+    def get(self, email: str) -> Optional[Invitation]: ...
+    def delete(self, email: str) -> None: ...
+    def list_all(self) -> list[Invitation]: ...
+
+
 class ContactRepository(Protocol):
     def create(self, message: ContactMessage) -> ContactMessage: ...
     def list_recent(
@@ -98,6 +107,7 @@ class Repositories(Protocol):
     projects: ProjectRepository
     events: EventRepository
     reset_tokens: ResetTokenRepository
+    invitations: InvitationRepository
     contacts: ContactRepository
     stats: StatsRepository
     jobs: JobRepository

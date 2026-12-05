@@ -4,11 +4,11 @@ from pathlib import Path
 
 from fastapi import APIRouter, Form, HTTPException, Response, UploadFile, status
 
-from ..deps import CurrentUser, Repos
+from ..deps import CurrentUser, ExperimentalUser, Repos
 from ..models import Project, utcnow
-from ..schemas import ProjectCreate, ProjectRead, ProjectSummary, ProjectUpdate
-from ..services import midi_convert, score_engine
-from ..storage import get_storage, original_key, project_prefix, score_key
+from ..schemas import ProjectCreate, ProjectRead, ProjectSaved, ProjectSummary, ProjectUpdate
+from ..services import midi_convert, score_engine, score_store
+from ..storage import get_storage, original_key, project_prefix
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -68,14 +68,18 @@ def _validate_folder(folder_id: str, user_id: str, repos) -> None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Carpeta no encontrada")
 
 
-def _load_score(project: Project) -> dict:
-    if not project.has_score:
-        return {}
-    try:
-        raw = get_storage().get(score_key(project.owner_id, project.id))
-        return json.loads(raw)
-    except (FileNotFoundError, ValueError):
-        return {}
+def _read(project: Project) -> ProjectRead:
+    """Proyecto + partitura + ETag de la partitura."""
+    raw = score_store.load_raw(project)
+    score: dict = {}
+    if raw is not None:
+        try:
+            score = json.loads(raw)
+        except ValueError:
+            raw = None
+    return ProjectRead(
+        **project.model_dump(), score=score, etag=score_store.etag_of(raw) if raw else None
+    )
 
 
 @router.get("", response_model=list[ProjectSummary])
@@ -119,14 +123,13 @@ def build_project_from_midi(
     project = repos.projects.create(
         Project(owner_id=user.id, title=spec["meta"]["title"], folder_id=folder_id, has_score=True)
     )
-    raw = json.dumps(result["score"], sort_keys=True, separators=(",", ":")).encode()
-    get_storage().put(score_key(user.id, project.id), raw)
+    score_store.save(project, result["score"], canonical=True)
     return project
 
 
 @router.post("/from-midi", response_model=ProjectRead, status_code=status.HTTP_201_CREATED)
 async def create_project_from_midi(
-    user: CurrentUser,
+    user: ExperimentalUser,
     repos: Repos,
     file: UploadFile,
     title: str = Form(""),
@@ -138,20 +141,29 @@ async def create_project_from_midi(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Sube un fichero .mid/.midi")
     data = await file.read()
     project = build_project_from_midi(data, title or Path(file.filename or "").stem, folder_id, user, repos)
-    return ProjectRead(**project.model_dump(), score=_load_score(project))
+    return _read(project)
 
 
 @router.get("/{project_id}", response_model=ProjectRead)
 def get_project(project_id: str, user: CurrentUser, repos: Repos) -> ProjectRead:
     project = _owned(project_id, user.id, repos)
-    return ProjectRead(**project.model_dump(), score=_load_score(project))
+    return _read(project)
 
 
-@router.patch("/{project_id}", response_model=ProjectRead)
+@router.patch("/{project_id}", response_model=ProjectSaved)
 def update_project(
     project_id: str, data: ProjectUpdate, user: CurrentUser, repos: Repos
-) -> ProjectRead:
+) -> ProjectSaved:
     project = _owned(project_id, user.id, repos)
+    raw = score_store.load_raw(project)
+    etag = score_store.etag_of(raw) if raw is not None else None
+    # Bloqueo optimista: si el cliente dice de qué versión partió y ya no es la
+    # guardada (otra pestaña, la Score API…), no se pisa nada.
+    if data.score is not None and data.expected_etag is not None and data.expected_etag != etag:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "La partitura ha cambiado en el servidor desde que la abriste",
+        )
     if data.title is not None:
         project.title = data.title
     if data.artist is not None:
@@ -165,13 +177,11 @@ def update_project(
         _validate_folder(data.folder_id, user.id, repos)
         project.folder_id = data.folder_id
     if data.score is not None:
-        get_storage().put(
-            score_key(user.id, project.id), json.dumps(data.score).encode()
-        )
+        etag = score_store.save(project, data.score)
         project.has_score = True
     project.updated_at = utcnow()
     project = repos.projects.update(project)
-    return ProjectRead(**project.model_dump(), score=_load_score(project))
+    return ProjectSaved(**project.model_dump(), etag=etag)
 
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -226,7 +236,7 @@ async def upload_file(
             pass  # no bloquear la subida si el parseo falla
 
     project = repos.projects.update(project)
-    return ProjectRead(**project.model_dump(), score=_load_score(project))
+    return _read(project)
 
 
 @router.get("/{project_id}/file")

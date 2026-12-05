@@ -1,13 +1,18 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
+
+# Longitud de contraseña al CREARLA (registro, invitación, reseteo). El login no
+# la valida: las contraseñas antiguas más cortas siguen funcionando.
+PASSWORD_MIN = 8
+PASSWORD_MAX = 256
 
 
 # ── Usuarios ─────────────────────────────────────────────────────
 class UserCreate(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(min_length=PASSWORD_MIN, max_length=PASSWORD_MAX)
     display_name: str = ""
     # Perfil opcional al registrarse.
     author_name: str = ""
@@ -31,6 +36,10 @@ class UserRead(BaseModel):
     location: str = ""
     theme: str = "normal"
     preferences: dict = {}
+    # Derivados de la política de acceso (app/access.py), no editables.
+    is_superadmin: bool = False
+    # Puede usar las funciones experimentales de backend (render, Audio Lab…).
+    experimental: bool = False
 
 
 class UserProfileUpdate(BaseModel):
@@ -58,8 +67,44 @@ class ForgotPasswordRequest(BaseModel):
 
 class ResetPasswordRequest(BaseModel):
     token: str
-    password: str
+    password: str = Field(min_length=PASSWORD_MIN, max_length=PASSWORD_MAX)
     captcha_token: str = ""
+
+
+# ── Invitaciones (el registro público está cerrado) ──────────────
+class InvitationInfo(BaseModel):
+    """Lo que ve el invitado al abrir su enlace."""
+
+    email: str
+    role: str
+    expires_at: datetime
+
+
+class InvitationAccept(BaseModel):
+    email: EmailStr
+    token: str
+    password: str = Field(min_length=PASSWORD_MIN, max_length=PASSWORD_MAX)
+    display_name: str = ""
+
+
+class AdminInvitationCreate(BaseModel):
+    email: EmailStr
+    role: str = "standard"
+
+
+class AdminInvitationRead(BaseModel):
+    email: str
+    role: str
+    invited_by: str = ""
+    created_at: datetime
+    expires_at: datetime
+    expired: bool = False
+
+
+class AdminInvitationCreated(AdminInvitationRead):
+    # El enlace solo se devuelve al crearla (en BD se guarda el hash del token).
+    invite_url: str
+    email_sent: bool
 
 
 # ── Contacto ─────────────────────────────────────────────────────
@@ -186,6 +231,9 @@ class ProjectUpdate(BaseModel):
     # Sentinela para distinguir "no tocar folder" de "mover a raíz (null)".
     move_to_root: bool = False
     score: Optional[dict] = None
+    # ETag de la partitura que el cliente cargó (bloqueo optimista). Si se envía
+    # junto a `score` y no coincide con lo guardado → 409 Conflict.
+    expected_etag: Optional[str] = None
 
 
 class ProjectSummary(BaseModel):
@@ -202,6 +250,15 @@ class ProjectSummary(BaseModel):
 
 class ProjectRead(ProjectSummary):
     score: dict
+    # ETag de contenido de la partitura (None si el proyecto aún no tiene).
+    etag: Optional[str] = None
+
+
+class ProjectSaved(ProjectSummary):
+    """Respuesta de PATCH: metadatos + ETag nuevo, SIN devolver la partitura
+    (el cliente ya la tiene; reenviarla duplicaba el tráfico de cada guardado)."""
+
+    etag: Optional[str] = None
 
 
 # ── Admin ────────────────────────────────────────────────────────
@@ -210,6 +267,7 @@ class AdminUserSummary(BaseModel):
     email: str
     display_name: str
     role: str
+    is_superadmin: bool = False
     project_count: int = 0
     last_login: Optional[datetime] = None
     created_at: datetime
@@ -244,9 +302,8 @@ class AdminStats(BaseModel):
     user_count: int
     project_count: int
     users_admin: int
-    users_free: int
+    users_standard: int
     users_pro: int
-    users_invited: int
     recent_logins: list[LoginEventRead] = []
 
 

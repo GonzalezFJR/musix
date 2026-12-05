@@ -13,13 +13,11 @@ Concurrencia: bloqueo optimista por **ETag de contenido** (hash del `.mu6`). Env
 
 from __future__ import annotations
 
-import hashlib
 import json
-from typing import Optional
 
 from fastapi import APIRouter, HTTPException, status
 
-from ..deps import CurrentUser, Repos
+from ..deps import ExperimentalUser, Repos
 from ..models import Project, utcnow
 from ..schemas import (
     ScoreNewRequest,
@@ -28,7 +26,9 @@ from ..schemas import (
     ScoreReadResponse,
 )
 from ..services import score_engine as se
-from ..storage import get_storage, score_key
+from ..services import score_store
+from ..services.score_store import etag_of as _etag
+from ..services.score_store import load_raw as _load_raw
 
 router = APIRouter(prefix="/api/score", tags=["score"])
 
@@ -40,28 +40,14 @@ def _owned(project_id: str, user_id: str, repos) -> Project:
     return project
 
 
-def _etag(raw: bytes) -> str:
-    return hashlib.sha256(raw).hexdigest()[:16]
-
-
-def _load_raw(project: Project) -> Optional[bytes]:
-    if not project.has_score:
-        return None
-    try:
-        return get_storage().get(score_key(project.owner_id, project.id))
-    except FileNotFoundError:
-        return None
-
-
 def _store(project: Project, score: dict, repos) -> str:
     # Serialización canónica (claves ordenadas) → ETag estable.
-    raw = json.dumps(score, sort_keys=True, separators=(",", ":")).encode()
-    get_storage().put(score_key(project.owner_id, project.id), raw)
+    etag = score_store.save(project, score, canonical=True)
     if not project.has_score:
         project.has_score = True
     project.updated_at = utcnow()
     repos.projects.update(project)
-    return _etag(raw)
+    return etag
 
 
 def _engine_call(fn, *args, **kwargs):
@@ -75,19 +61,19 @@ def _engine_call(fn, *args, **kwargs):
 
 
 @router.get("/ops")
-def list_ops() -> dict:
+def list_ops(user: ExperimentalUser) -> dict:
     """Lista de operaciones soportadas (útil para descubrir la API / tools de LLM)."""
     data = _engine_call(se._run, "ops", {})  # noqa: SLF001 — uso interno controlado
     return {"ops": data.get("ops", [])}
 
 
 @router.get("/health")
-def health() -> dict:
+def health(user: ExperimentalUser) -> dict:
     return {"available": se.available()}
 
 
 @router.get("/{project_id}", response_model=ScoreReadResponse)
-def get_score(project_id: str, user: CurrentUser, repos: Repos) -> ScoreReadResponse:
+def get_score(project_id: str, user: ExperimentalUser, repos: Repos) -> ScoreReadResponse:
     """Devuelve la IR (vista de lectura) y el ETag actual de la partitura."""
     project = _owned(project_id, user.id, repos)
     raw = _load_raw(project)
@@ -98,7 +84,7 @@ def get_score(project_id: str, user: CurrentUser, repos: Repos) -> ScoreReadResp
 
 
 @router.post("/{project_id}/new", response_model=ScoreOpsResponse, status_code=status.HTTP_201_CREATED)
-def new_score(project_id: str, data: ScoreNewRequest, user: CurrentUser, repos: Repos) -> ScoreOpsResponse:
+def new_score(project_id: str, data: ScoreNewRequest, user: ExperimentalUser, repos: Repos) -> ScoreOpsResponse:
     """Crea una partitura mínima válida en el proyecto (1 pista, 1 compás 4/4)."""
     project = _owned(project_id, user.id, repos)
     if project.has_score and not data.force:
@@ -109,7 +95,7 @@ def new_score(project_id: str, data: ScoreNewRequest, user: CurrentUser, repos: 
 
 
 @router.post("/{project_id}/ops", response_model=ScoreOpsResponse)
-def apply_ops(project_id: str, data: ScoreOpsRequest, user: CurrentUser, repos: Repos) -> ScoreOpsResponse:
+def apply_ops(project_id: str, data: ScoreOpsRequest, user: ExperimentalUser, repos: Repos) -> ScoreOpsResponse:
     """Aplica un lote atómico de operaciones de edición y persiste el resultado."""
     project = _owned(project_id, user.id, repos)
     raw = _load_raw(project)

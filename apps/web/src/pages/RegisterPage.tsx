@@ -53,7 +53,13 @@ export default function RegisterPage() {
       }
     >
       {!registration_enabled ? (
-        <p className="text-center text-sm text-slate-400">El registro está deshabilitado.</p>
+        <p className="text-center text-sm text-slate-400">
+          El registro está cerrado: las cuentas se crean por invitación. Mientras tanto puedes{" "}
+          <Link to="/try" className="text-accent hover:underline">
+            probar el editor sin cuenta
+          </Link>
+          .
+        </p>
       ) : (
         <>
           <form onSubmit={submit} className="space-y-4">
@@ -73,7 +79,7 @@ export default function RegisterPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required
-              minLength={6}
+              minLength={8}
             />
             <input
               className="input"

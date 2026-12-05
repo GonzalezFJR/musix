@@ -18,7 +18,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "httpx>=0.27"]
+# moto simula DynamoDB en memoria para probar el adaptador de producción.
+dev = ["pytest>=8", "httpx>=0.27", "moto[dynamodb]>=5"]
 
 [build-system]
 requires = ["setuptools>=68"]

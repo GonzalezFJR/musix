@@ -1,0 +1,151 @@
+"""Capa de datos: migración de SQLite y adaptador DynamoDB (el de producción)."""
+
+import sqlite3
+from datetime import timedelta
+
+import pytest
+
+from app.db.sqlite import SqliteRepositories
+from app.models import Folder, Invitation, Project, User, utcnow
+
+
+def test_sqlite_migrates_legacy_roles(tmp_path):
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE users (
+            id TEXT PRIMARY KEY, email TEXT NOT NULL, email_key TEXT NOT NULL UNIQUE,
+            hashed_password TEXT NOT NULL DEFAULT '', display_name TEXT NOT NULL DEFAULT '',
+            role TEXT NOT NULL DEFAULT 'free', author_name TEXT NOT NULL DEFAULT '',
+            first_name TEXT NOT NULL DEFAULT '', last_name TEXT NOT NULL DEFAULT '',
+            location TEXT NOT NULL DEFAULT '', theme TEXT NOT NULL DEFAULT 'normal',
+            preferences TEXT NOT NULL DEFAULT '{}', google_sub TEXT UNIQUE,
+            project_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+        CREATE TABLE stats (
+            pk TEXT PRIMARY KEY, user_count INTEGER NOT NULL DEFAULT 0,
+            project_count INTEGER NOT NULL DEFAULT 0, users_admin INTEGER NOT NULL DEFAULT 0,
+            users_free INTEGER NOT NULL DEFAULT 0, users_pro INTEGER NOT NULL DEFAULT 0,
+            users_invited INTEGER NOT NULL DEFAULT 0);
+        INSERT INTO stats VALUES ('GLOBAL', 3, 0, 1, 1, 0, 1);
+        INSERT INTO users (id, email, email_key, role, created_at)
+            VALUES ('1', 'a@x.es', 'a@x.es', 'free', '2026-01-01T00:00:00+00:00'),
+                   ('2', 'b@x.es', 'b@x.es', 'invited', '2026-01-01T00:00:00+00:00'),
+                   ('3', 'c@x.es', 'c@x.es', 'admin', '2026-01-01T00:00:00+00:00');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    repos = SqliteRepositories(path)
+    assert repos.users.get_by_email("a@x.es").role == "standard"
+    assert repos.users.get_by_email("b@x.es").role == "standard"
+    stats = repos.stats.get()
+    assert (stats.users_admin, stats.users_standard, stats.users_pro) == (1, 2, 0)
+    assert repos.stats.recompute().users_standard == 2
+
+
+# ── DynamoDB (simulado con moto) ─────────────────────────────────
+@pytest.fixture
+def dynamo(monkeypatch):
+    moto = pytest.importorskip("moto")
+    import boto3
+
+    from app.config import get_settings
+    from app.db import dynamo as dynamo_module
+
+    settings = get_settings()
+    with moto.mock_aws():
+        monkeypatch.setattr(settings, "dynamodb_endpoint_url", None)
+        boto3.client("dynamodb", region_name=settings.aws_region).create_table(
+            TableName=settings.dynamodb_table,
+            BillingMode="PAY_PER_REQUEST",
+            AttributeDefinitions=[
+                {"AttributeName": n, "AttributeType": "S"}
+                for n in ("pk", "sk", "gsi1pk", "gsi1sk", "gsi3pk", "gsi3sk")
+            ],
+            KeySchema=[
+                {"AttributeName": "pk", "KeyType": "HASH"},
+                {"AttributeName": "sk", "KeyType": "RANGE"},
+            ],
+            GlobalSecondaryIndexes=[
+                {
+                    "IndexName": name,
+                    "KeySchema": [
+                        {"AttributeName": f"{name.lower()}pk", "KeyType": "HASH"},
+                        {"AttributeName": f"{name.lower()}sk", "KeyType": "RANGE"},
+                    ],
+                    "Projection": {"ProjectionType": "ALL"},
+                }
+                for name in ("GSI1", "GSI3")
+            ],
+        )
+        dynamo_module._table.cache_clear()
+        yield dynamo_module.DynamoRepositories()
+        dynamo_module._table.cache_clear()
+
+
+def test_dynamo_invitations(dynamo):
+    now = utcnow()
+    for i, email in enumerate(("Ana@Example.com", "luis@example.com")):
+        dynamo.invitations.put(
+            Invitation(
+                email=email,
+                token_hash=f"hash-{i}",
+                role="standard",
+                invited_by="admin-id",
+                created_at=now + timedelta(seconds=i),
+                expires_at=now + timedelta(days=14),
+            )
+        )
+    # Búsqueda sin distinguir mayúsculas; listado del más reciente al más antiguo.
+    assert dynamo.invitations.get("ana@example.com").token_hash == "hash-0"
+    assert [i.email for i in dynamo.invitations.list_all()] == ["luis@example.com", "Ana@Example.com"]
+    # Reinvitar reemplaza la pendiente (una por email).
+    dynamo.invitations.put(
+        Invitation(email="ana@example.com", token_hash="nuevo", expires_at=now + timedelta(days=1))
+    )
+    assert dynamo.invitations.get("ANA@example.com").token_hash == "nuevo"
+    assert len(dynamo.invitations.list_all()) == 2
+    dynamo.invitations.delete("ana@example.com")
+    assert dynamo.invitations.get("ana@example.com") is None
+    # Las invitaciones no se mezclan con el listado de usuarios (comparten GSI1).
+    assert dynamo.users.list_all()[0] == []
+
+
+def test_dynamo_roles_and_stats(dynamo):
+    dynamo.users.create(User(email="a@x.es", role="admin"))
+    user = dynamo.users.create(User(email="b@x.es"))
+    assert dynamo.users.get_by_email("B@x.es").role == "standard"
+    # Un usuario guardado con un rol antiguo se lee como `standard`…
+    dynamo._t = dynamo.users._t
+    dynamo._t.update_item(
+        Key={"pk": f"USER#{user.id}", "sk": "PROFILE"},
+        UpdateExpression="SET #r = :r",
+        ExpressionAttributeNames={"#r": "role"},
+        ExpressionAttributeValues={":r": "free"},
+    )
+    assert dynamo.users.get_by_id(user.id).role == "standard"
+    # …y los contadores antiguos cuentan como `standard`.
+    dynamo._t.update_item(
+        Key={"pk": "STATS", "sk": "GLOBAL"},
+        UpdateExpression="ADD users_free :n",
+        ExpressionAttributeValues={":n": 2},
+    )
+    assert dynamo.stats.get().users_standard == 3
+    recomputed = dynamo.stats.recompute()
+    assert (recomputed.users_admin, recomputed.users_standard) == (1, 1)
+    assert dynamo.stats.get().users_standard == 1
+
+
+def test_dynamo_listings_follow_pagination(dynamo, monkeypatch):
+    owner = "owner-1"
+    for i in range(7):
+        dynamo.projects.create(Project(owner_id=owner, title=f"P{i}"))
+        dynamo.folders.create(Folder(owner_id=owner, name=f"F{i}"))
+    # Fuerza páginas de 2 elementos, como si cada respuesta topase el límite de 1 MB.
+    table = dynamo.projects._t
+    real_query = table.query
+    monkeypatch.setattr(table, "query", lambda **kw: real_query(**{**kw, "Limit": 2}))
+    assert len(dynamo.projects.list_for_owner(owner)) == 7
+    assert len(dynamo.folders.list_for_owner(owner)) == 7

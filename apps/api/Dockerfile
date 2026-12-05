@@ -1,4 +1,16 @@
-# ── Etapa 1: compilar sfizz_render (motor SFZ) desde fuente ──────
+# syntax=docker/dockerfile:1
+# Imagen del backend de Musix: API (FastAPI) + worker de audio + sidecar score-engine.
+#
+# UN solo Dockerfile para desarrollo y producción (antes había dos y divergían):
+#   • target `prod` (por defecto): incluye sfizz_render (render SFZ), que se compila
+#     desde fuente y tarda unos minutos la primera vez.
+#   • target `dev`: igual pero sin sfizz, para builds rápidos (render.py detecta su
+#     ausencia con shutil.which; el render SF2/MP3 con FluidSynth sí funciona).
+#
+# El contexto de build es la RAÍZ del repo (necesita apps/api, apps/score-engine y
+# apps/web/alphatab-fork.tgz). Ver docker-compose.prod.yml / docker-compose.dev.yml.
+
+# ── Etapa: compilar sfizz_render (motor SFZ) desde fuente ────────
 # sfizz no está en apt; el tarball de release trae las dependencias vendorizadas.
 # Compilamos solo el CLI sfizz_render (sin JACK/LV2/VST ni libsndfile).
 FROM python:3.12-slim AS sfizz-builder
@@ -17,32 +29,85 @@ RUN cmake -B build -DCMAKE_BUILD_TYPE=Release \
     && cmake --build build --target sfizz_render -j"$(nproc)" \
     && cp build/library/bin/sfizz_render /usr/local/bin/sfizz_render
 
-# ── Etapa 2: imagen final ────────────────────────────────────────
-FROM python:3.12-slim
+# ── Etapa: sidecar score-engine (Node + fork de AlphaTab) ────────
+FROM node:20-bookworm-slim AS score-engine
+WORKDIR /score-engine
+COPY apps/score-engine/package.json ./package.json
+# El sidecar depende del fork de AlphaTab empaquetado en la web.
+COPY apps/web/alphatab-fork.tgz /tmp/alphatab-fork.tgz
+RUN sed -i 's#file:../web/alphatab-fork.tgz#file:/tmp/alphatab-fork.tgz#' package.json \
+    && npm install --omit=dev --no-audit --no-fund
+COPY apps/score-engine/src ./src
+
+# ── Etapa: base común (Python + Node runtime + sidecar + engines) ─
+FROM python:3.12-slim AS base
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    SCORE_ENGINE_DIR=/score-engine \
+    NODE_BIN=node
 
 WORKDIR /app
 
-# Herramientas de render de audio: FluidSynth (SF2/SF3 → WAV), ffmpeg (mezcla → MP3)
-# y sfizz_render (SFZ → WAV, copiado de la etapa de compilación).
+# Render de audio (SF2/MP3): FluidSynth + ffmpeg. libsndfile1: lectura de audio
+# para librosa/soundfile.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends fluidsynth ffmpeg \
+    && apt-get install -y --no-install-recommends fluidsynth ffmpeg libsndfile1 \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=sfizz-builder /usr/local/bin/sfizz_render /usr/local/bin/sfizz_render
 
-# Instala las dependencias en una capa cacheable usando un paquete vacío como
-# stub (setuptools necesita que 'app' exista para generar los metadatos).
-COPY pyproject.toml ./
-RUN mkdir -p app/routers app/storage app/db app/services && touch app/__init__.py app/routers/__init__.py app/storage/__init__.py app/db/__init__.py app/services/__init__.py && pip install --upgrade pip && pip install . && rm -rf app
+# Runtime de Node + el sidecar ya construido.
+COPY --from=score-engine /usr/local/bin/node /usr/local/bin/node
+COPY --from=score-engine /score-engine /score-engine
 
-# Copia el código real y reinstala solo el paquete (rápido, sin tocar deps).
-COPY app ./app
+# Dependencias Python en una capa cacheable. Se leen de pyproject.toml, así no
+# hace falta un paquete "stub" cuya lista de subpaquetes haya que mantener a mano
+# (esa lista se quedó atrás al añadir app/audio y rompió el build).
+COPY apps/api/pyproject.toml ./
+RUN pip install --upgrade pip \
+    && python -c "import subprocess, sys, tomllib; deps = tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']; subprocess.check_call([sys.executable, '-m', 'pip', 'install', *deps])"
+
+# Las capas pesadas de engines van ANTES de copiar el código: un cambio en app/
+# no las invalida.
+#
+# Engines de ANÁLISIS (CPU) + yt-dlp (ingesta desde YouTube). librosa + matplotlib
+# (espectrograma) son fiables vía pip. Essentia depende de wheels que no siempre
+# existen para la plataforma: se intenta y, si falla, el engine queda "no disponible".
+ARG INSTALL_AUDIO_ANALYSIS=true
+RUN if [ "$INSTALL_AUDIO_ANALYSIS" = "true" ]; then \
+        pip install yt-dlp librosa matplotlib soundfile \
+        && (pip install essentia || echo "essentia no disponible en esta plataforma; engine deshabilitado"); \
+    else echo "análisis de audio no instalado (INSTALL_AUDIO_ANALYSIS=false)"; fi
+
+# Engines de SEPARACIÓN, opcionales y PESADOS (demucs arrastra torch, ~GBs).
+# Sin instalar, los engines aparecen como "no disponible" en el catálogo.
+ARG INSTALL_SEPARATION=false
+RUN if [ "$INSTALL_SEPARATION" = "true" ]; then \
+        pip install demucs "audio-separator[cpu]"; \
+    else echo "separación no instalada (INSTALL_SEPARATION=false)"; fi
+
+# Engines de TRANSCRIPCIÓN mp3→MIDI, opcionales. Basic Pitch (CPU) con backend ONNX.
+# NOTA: basic-pitch fija versiones antiguas de numpy/TF y su instalación puede
+# fallar en Python 3.12. Por eso es tolerante: si falla, el engine queda "no
+# disponible" en vez de romper la imagen (ver docs/AUDIO-ENGINES.md).
+ARG INSTALL_TRANSCRIPTION=false
+RUN if [ "$INSTALL_TRANSCRIPTION" = "true" ]; then \
+        pip install "basic-pitch[onnx]" onnxruntime \
+        || echo "basic-pitch no instalable en esta plataforma; engine deshabilitado"; \
+    else echo "transcripción no instalada (INSTALL_TRANSCRIPTION=false)"; fi
+
+# Código de la aplicación (solo el paquete; las dependencias ya están).
+COPY apps/api/app ./app
 RUN pip install --no-deps .
 
 RUN mkdir -p /data/files
 
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+# ── Target dev: sin sfizz (build rápido) ─────────────────────────
+FROM base AS dev
+
+# ── Target prod (por defecto): con sfizz_render ──────────────────
+FROM base AS prod
+COPY --from=sfizz-builder /usr/local/bin/sfizz_render /usr/local/bin/sfizz_render

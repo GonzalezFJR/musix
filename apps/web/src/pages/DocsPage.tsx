@@ -84,13 +84,15 @@ users/{user_id}/projects/{project_id}/original{ext}`}</pre>
       </Section>
 
       <Section title="Roles de usuario">
-        <Row k="admin" v="Acceso total + esta vista /docs + render de audio" />
-        <Row k="free" v="Cuenta gratuita (rol por defecto). Cambia instrumentos General MIDI (reproducción en el navegador); sin export MP3 ni instrumentos SFZ." />
-        <Row k="pro" v="Cuenta de pago: añade export a MP3 e instrumentos SFZ (render del servidor)." />
-        <Row k="invited" v="Invitado / colaborador limitado (placeholder)" />
+        <Row k="admin" v="Acceso total: panel de admin, esta vista /docs y las funciones experimentales de backend (render MP3, instrumentos SFZ, Audio Lab, Score API, MIDI→proyecto)." />
+        <Row k="standard" v="Cuenta normal (rol por defecto al aceptar una invitación): todo lo que corre en el navegador + guardar proyectos y carpetas." />
+        <Row k="pro" v="Reservado para cuentas de pago. Hoy, mismos permisos que standard." />
+        <Row k="sin cuenta" v="Editor de prueba en /try: todo en el navegador, borrador en IndexedDB, nada llega al servidor." />
         <p className="mt-1 text-slate-400">
-          Admin inicial vía <code>ADMIN_EMAIL</code> / <code>ADMIN_PASSWORD</code>. En dev, el
-          usuario fijo es admin.
+          Registro público cerrado (<code>ALLOW_REGISTRATION=false</code>): las cuentas se crean
+          por invitación desde el panel de admin. Superadmins vía <code>SUPERADMIN_EMAILS</code>{" "}
+          (y el <code>ADMIN_USERNAME</code> sembrado): solo ellos nombran o quitan admins. En dev,
+          el usuario fijo es admin.
         </p>
       </Section>
 

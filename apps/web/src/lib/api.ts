@@ -49,7 +49,9 @@ function jsonBody(method: string, data: unknown): RequestInit {
 
 // ── Tipos ──────────────────────────────────────────────────────
 export type Theme = "light" | "normal" | "dark";
-export type Role = "admin" | "free" | "pro" | "invited";
+// admin: todo + funciones experimentales de backend. standard: cuenta normal
+// (todo lo que corre en el navegador + guardar proyectos). pro: reservado.
+export type Role = "admin" | "standard" | "pro";
 
 export interface User {
   id: string;
@@ -62,6 +64,9 @@ export interface User {
   location: string;
   theme: Theme;
   preferences: Record<string, unknown>;
+  is_superadmin: boolean;
+  // Puede usar las funciones experimentales de backend (render MP3, Audio Lab…).
+  experimental: boolean;
 }
 export interface ProfileUpdate {
   display_name?: string;
@@ -91,6 +96,12 @@ export interface ProjectSummary {
 }
 export interface Project extends ProjectSummary {
   score: Record<string, unknown>;
+  // ETag de la partitura cargada (null si el proyecto aún no tiene).
+  etag: string | null;
+}
+// Respuesta de guardar: metadatos + ETag nuevo (el servidor no reenvía la partitura).
+export interface ProjectSaved extends ProjectSummary {
+  etag: string | null;
 }
 export interface SfzInstrument {
   id: string;
@@ -119,6 +130,7 @@ export interface AdminUserSummary {
   email: string;
   display_name: string;
   role: Role;
+  is_superadmin: boolean;
   project_count: number;
   last_login: string | null;
   created_at: string;
@@ -143,10 +155,26 @@ export interface AdminStats {
   user_count: number;
   project_count: number;
   users_admin: number;
-  users_free: number;
+  users_standard: number;
   users_pro: number;
-  users_invited: number;
   recent_logins: LoginEventRead[];
+}
+export interface AdminInvitation {
+  email: string;
+  role: Role;
+  invited_by: string;
+  created_at: string;
+  expires_at: string;
+  expired: boolean;
+}
+export interface AdminInvitationCreated extends AdminInvitation {
+  invite_url: string;
+  email_sent: boolean;
+}
+export interface InvitationInfo {
+  email: string;
+  role: Role;
+  expires_at: string;
 }
 export interface ContactMessageRead {
   id: string;
@@ -237,6 +265,19 @@ export const api = {
     return request<User>("/auth/me", jsonBody("PATCH", data));
   },
 
+  // ── Invitaciones (el registro público está cerrado) ──────────
+  getInvitation(email: string, token: string) {
+    return request<InvitationInfo>(`/auth/invitation?${new URLSearchParams({ email, token })}`);
+  },
+  async acceptInvitation(data: { email: string; token: string; password: string; display_name?: string }) {
+    const res = await request<{ access_token: string }>(
+      "/auth/invitation/accept",
+      jsonBody("POST", data),
+    );
+    setToken(res.access_token);
+    return res;
+  },
+
   forgotPassword(email: string, captchaToken: string) {
     return request<{ ok: boolean }>(
       "/auth/forgot-password",
@@ -297,9 +338,11 @@ export const api = {
       folder_id?: string | null;
       move_to_root?: boolean;
       score?: Record<string, unknown>;
+      // ETag de la versión de la que se partió: si el servidor tiene otra → 409.
+      expected_etag?: string | null;
     },
   ) {
-    return request<Project>(`/projects/${id}`, jsonBody("PATCH", data));
+    return request<ProjectSaved>(`/projects/${id}`, jsonBody("PATCH", data));
   },
   // Mueve un proyecto a una carpeta (o a la raíz con folderId = null).
   moveProject(id: string, folderId: string | null) {
@@ -347,6 +390,15 @@ export const api = {
   },
   adminDeleteUser(id: string) {
     return request<void>(`/admin/users/${id}`, { method: "DELETE" });
+  },
+  adminInvitations() {
+    return request<AdminInvitation[]>("/admin/invitations");
+  },
+  adminCreateInvitation(email: string, role: Role) {
+    return request<AdminInvitationCreated>("/admin/invitations", jsonBody("POST", { email, role }));
+  },
+  adminDeleteInvitation(email: string) {
+    return request<void>(`/admin/invitations/${encodeURIComponent(email)}`, { method: "DELETE" });
   },
   adminContacts(cursor: string | null = null, limit = 50) {
     const q = new URLSearchParams({ limit: String(limit) });

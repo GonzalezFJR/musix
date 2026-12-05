@@ -1,17 +1,30 @@
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
 import { useAuth } from "../auth/AuthContext";
 import AuthLayout from "../components/ui/AuthLayout";
 import GoogleButton from "../components/ui/GoogleButton";
+import { usePublicConfig } from "../config/PublicConfigContext";
 import { ApiError } from "../lib/api";
+
+// Códigos con los que el backend devuelve aquí un login con Google fallido.
+const GOOGLE_ERRORS: Record<string, string> = {
+  not_invited:
+    "Esa cuenta de Google no tiene acceso. El registro es por invitación: pide una a un administrador.",
+  email_not_verified: "Google no ha verificado ese email, así que no podemos usarlo para entrar.",
+  google_failed: "No se pudo completar el inicio de sesión con Google. Inténtalo de nuevo.",
+};
 
 export default function LoginPage() {
   const { login, user } = useAuth();
+  const { registration_enabled } = usePublicConfig();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(
+    GOOGLE_ERRORS[params.get("error") ?? ""] ?? null,
+  );
   const [busy, setBusy] = useState(false);
 
   if (user) navigate("/", { replace: true });
@@ -35,12 +48,21 @@ export default function LoginPage() {
       title="Inicia sesión"
       subtitle="Bienvenido de nuevo a Musix"
       footer={
-        <>
-          ¿No tienes cuenta?{" "}
-          <Link to="/register" className="text-accent hover:underline">
-            Regístrate
-          </Link>
-        </>
+        registration_enabled ? (
+          <>
+            ¿No tienes cuenta?{" "}
+            <Link to="/register" className="text-accent hover:underline">
+              Regístrate
+            </Link>
+          </>
+        ) : (
+          <>
+            El acceso es por invitación.{" "}
+            <Link to="/try" className="text-accent hover:underline">
+              Probar sin cuenta
+            </Link>
+          </>
+        )
       }
     >
       <form onSubmit={submit} className="space-y-4">
@@ -60,7 +82,6 @@ export default function LoginPage() {
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           required
-          minLength={6}
         />
         {error && <p className="text-sm text-red-400">{error}</p>}
         <button className="btn-primary w-full" disabled={busy}>

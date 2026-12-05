@@ -1,7 +1,10 @@
 import { Link } from "react-router-dom";
 
-// Landing pública: punto de entrada del flujo (registro / login / contacto).
+import { usePublicConfig } from "../config/PublicConfigContext";
+
+// Landing pública: punto de entrada del flujo (probar sin cuenta / login / contacto).
 export default function LandingPage() {
+  const { registration_enabled } = usePublicConfig();
   return (
     <div className="flex min-h-full flex-col">
       <header className="flex items-center justify-between px-6 py-4">
@@ -34,14 +37,23 @@ export default function LandingPage() {
           Editor de partituras y tablatura multipista en el navegador. Moderno, elegante y
           autoalojable.
         </p>
-        <div className="mt-8 flex gap-3">
-          <Link to="/register" className="btn-primary">
-            Crear cuenta
+        <div className="mt-8 flex flex-wrap justify-center gap-3">
+          <Link to="/try" className="btn-primary">
+            Probar sin cuenta
           </Link>
+          {registration_enabled && (
+            <Link to="/register" className="btn-ghost">
+              Crear cuenta
+            </Link>
+          )}
           <Link to="/login" className="btn-ghost">
             Iniciar sesión
           </Link>
         </div>
+        <p className="mt-4 max-w-md text-sm text-slate-500">
+          Sin cuenta, el editor funciona entero en tu navegador: abre, edita, reproduce y exporta.
+          {!registration_enabled && " Las cuentas (para guardar proyectos en la nube) son por invitación."}
+        </p>
       </div>
     </div>
   );
