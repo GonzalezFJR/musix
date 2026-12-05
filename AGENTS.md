@@ -65,6 +65,8 @@ docker compose -f docker-compose.prod.yml exec api python -c \
 Desde fuera (edge real):
 ```bash
 curl -s https://mu6.es/api/health
+# Servidor MCP: sin token debe responder 401 con cabecera WWW-Authenticate
+curl -si -X POST https://mu6.es/mcp -H 'Content-Type: application/json' -d '{}' | head -8
 ```
 Login admin (sin exponer credenciales):
 ```bash
@@ -89,8 +91,14 @@ Logs: `docker compose -f docker-compose.prod.yml logs -f api`
   instrumentos SFZ, Audio Lab, Score API y MIDI→proyecto. Solo `EXPERIMENTAL_ROLES`
   (por defecto `admin`). El resto de cuentas —y quien entra sin cuenta en `/try`— usa
   solo lo que corre en el navegador; las cuentas además guardan proyectos y carpetas.
+- **Servidor MCP** (`https://mu6.es/mcp`, ver `docs/MCP.md`): clientes de IA que leen los
+  proyectos del usuario con un **token personal** creado en *Ajustes → Conexión MCP*.
+  Solo `MCP_ROLES` (por defecto `admin`); `MCP_ENABLED=false` lo apaga. Lo sirve el
+  propio contenedor `api`; Caddy le enruta `/mcp` y `/.well-known/oauth-*`. El nginx de
+  la EC2 debe dejar pasar esas rutas a minibox igual que `/api`.
 - La regla vive en `apps/api/app/access.py` + `deps.py` (`ExperimentalUser`,
-  `SuperAdminUser`). El frontend solo oculta lo vetado; quien manda es el backend (403).
+  `SuperAdminUser`, `McpUser`). El frontend solo oculta lo vetado; quien manda es el
+  backend (403).
 
 ## Notas importantes
 

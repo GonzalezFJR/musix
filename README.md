@@ -51,6 +51,9 @@ de servidor son modestos (un VPS de 2 vCPU / 4 GB RAM basta para el MVP).
   `ADMIN_USERNAME`/`ADMIN_PASSWORD`.
 - **Editor sin cuenta** (`/try`): abre, edita, reproduce y exporta enteramente en el
   navegador; el borrador se guarda en IndexedDB y nada llega al servidor.
+- **Servidor MCP** (experimental, solo admins): un cliente de IA como Claude Code lee
+  tus proyectos y partituras con un token personal creado en **Ajustes**. Ver
+  [docs/MCP.md](docs/MCP.md).
 - **Temas:** claro / normal / oscuro (el oscuro lleva también la partitura a fondo oscuro);
   se elige en **Ajustes** y se guarda en el perfil.
 - **/docs:** resumen técnico del proyecto, accesible solo para administradores autenticados.
@@ -143,7 +146,7 @@ musix/
 │       └── src/
 │           ├── theme/     # ThemeContext (claro/normal/oscuro)
 │           └── pages/     # Dashboard, Editor, GuestEditor (/try), Invite, Admin…
-├── docs/             # Roadmap, Score API, Audio Lab, plan de mejoras y MCP
+├── docs/             # Roadmap, Score API, Audio Lab, servidor MCP, plan de mejoras
 ├── docker-compose.prod.yml   # Producción (ver AGENTS.md)
 ├── docker-compose.dev.yml    # Local: SQLite + disco, sin login
 ├── docker-compose.yml        # Autoalojado con DynamoDB Local + HTTPS de Caddy

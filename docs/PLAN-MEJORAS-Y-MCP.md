@@ -17,7 +17,7 @@ producto) y a [AGENTS.md](../AGENTS.md) (despliegue).
 | Qué | Estado |
 |---|---|
 | Producción (`https://mu6.es`) | En pie. Corre `main` = `2b2f753` (17 jun 2026). |
-| Rama `dev` | 8 commits por delante de `main` (Score API, Audio Lab, MIDI→proyecto) + la Fase 0 de este plan, **sin desplegar**. |
+| Rama `dev` | Por delante de `main`: Score API, Audio Lab, MIDI→proyecto, la Fase 0 de este plan y la fase M1 del MCP (6 dic), **sin desplegar**. |
 | Registro en producción | **Abierto** hasta que se despliegue la Fase 0 (ver 3.3). |
 | Tests / CI | Creados en la Fase 0 (antes no había). |
 | minibox | No verificado: desde la máquina de desarrollo no hay conexión ni por `minibox.local` (no resuelve) ni por la IP de tailscale (agota el tiempo). Contenedores, disco y `.env` de producción no se han podido inspeccionar. |
@@ -118,11 +118,11 @@ no código.
   comprobaciones: editor sin cuenta sin tocar el backend, invitación de extremo a
   extremo, restricciones del usuario `standard`, conflicto de ETag y su resolución.
 - **No verificado:** nada contra AWS real (DynamoDB/S3/SES), ni el login con Google real,
-  ni el build en minibox. La CI aún no ha corrido (no se ha hecho push).
+  ni el build en minibox. La CI de `dev` salió en verde con la Fase 0 (6 dic 2026).
 
 ### 3.3 Para cerrar la Fase 0 (requiere al propietario)
 
-- [ ] Revisar el diff, commit en `dev`, push y comprobar que la CI sale en verde.
+- [x] Commit en `dev`, push y CI en verde (6 dic 2026).
 - [ ] Fusionar `dev` → `main` y push.
 - [ ] En minibox, añadir al `.env`: `SUPERADMIN_EMAILS=<email del propietario>`.
 - [ ] Comprobar disco libre en minibox (`df -h`): la imagen nueva ocupa ~1,4 GB y el
@@ -213,7 +213,7 @@ propietario). "Fase" indica dónde encaja lo pendiente (M1–M5 = fases del MCP,
 | E3 | El `.mu6` se sube y se guarda sin comprimir | 694 KB por 64 compases × 1 pista; 9,4 KB con gzip (74×) | pendiente — comprimir en el navegador (`CompressionStream`) y guardar comprimido en S3. Una canción larga multipista se acerca a los 25 MB del borde |
 | E4 | Guardado solo manual y siempre completo | — | pendiente — autoguardado con espera; con E3 el coste es despreciable |
 | E5 | Cada llamada al sidecar arranca un proceso Node | ~0,22 s de arranque | pendiente — M3: proceso persistente si el MCP lo usa mucho |
-| E6 | La IR devuelve la partitura entera en cada lectura y cada mutación | ~250 tokens por compás y pista | pendiente — M1/M3: lectura por rangos y respuestas con solo lo afectado |
+| E6 | La IR devuelve la partitura entera en cada lectura y cada mutación | ~250 tokens por compás y pista | **parcial** — M1: el MCP lee por rangos en alphaTex (entre 20 y 50 tokens por compás y pista). Falta que las mutaciones devuelvan solo lo afectado (M3) |
 | E7 | El panel de admin hace una consulta de último login por usuario | N+1 | pendiente — guardar `last_login` en el usuario |
 | E8 | Audio Lab sondea cada 2 s | — | pendiente — espera creciente |
 | E9 | `ScoreViewer.tsx` tiene 4.100 líneas | — | pendiente — partir por paneles al tocar cada zona, no como proyecto aparte |
@@ -279,9 +279,10 @@ comprobarlos al implementar**, porque el protocolo se mueve rápido.
 - SDK oficial de Python `mcp` 2.x, usado **solo como servidor de recursos** (valida
   tokens, publica metadatos, despacha tools). Su servidor de autorización embebido está
   desaconsejado y no implementa CIMD: la autorización se escribe como rutas FastAPI.
-- Montaje: `Mount("/mcp", …)` sobre la app; el *lifespan* de FastAPI debe arrancar el
-  gestor de sesiones del SDK; modo sin estado y respuestas JSON; lista de hosts
-  permitidos con `mu6.es`.
+- Montaje (hecho en M1): la app del SDK cuelga de la app FastAPI en `/mcp` y en la ruta
+  de metadatos; el *lifespan* de FastAPI arranca el gestor de sesiones del SDK; modo sin
+  estado y respuestas JSON. La comprobación de `Host` del SDK queda desactivada: es una
+  defensa para servidores en localhost y aquí toda petición exige un token explícito.
 
 ### 6.3 Autenticación y autorización
 
@@ -379,15 +380,22 @@ para el admin.
 
 Cada fase se despliega y se usa antes de empezar la siguiente.
 
-**M1 — Lectura con token personal** (solo admins)
-- [ ] Montar el servidor MCP en `/mcp`; rutas en Caddy y nginx.
-- [ ] Tokens personales: crear, listar y revocar en Ajustes.
-- [ ] Sidecar: comando de lectura por rangos en alphaTex e IR.
-- [ ] Tools: `list_projects`, `get_project`, `list_folders`, `get_score_overview`, `read_bars`.
-- [ ] Límites por usuario y registro de llamadas.
-- Hecho cuando: `claude mcp add --transport http musix https://mu6.es/mcp --header
-  "Authorization: Bearer …"` permite a Claude Code describir una partitura real de más de
-  100 compases sin pasar de 25.000 tokens por respuesta.
+**M1 — Lectura con token personal** (solo admins) — **hecha en `dev` el 6 dic 2026, sin
+desplegar**. Uso y medidas en [MCP.md](MCP.md).
+- [x] Servidor MCP montado en `/mcp` (SDK `mcp` 2.3); rutas en Caddy. El nginx de la EC2
+      no se ha podido revisar: comprobar al desplegar que `/mcp` llega a minibox.
+- [x] Tokens personales (`mu6_pat_…`): crear, listar y revocar en Ajustes; hash en BD,
+      caducidad opcional, máximo 10 por usuario, revocación inmediata.
+- [x] Sidecar: comandos `overview` y `read` (rangos en alphaTex e IR), con recorte
+      automático al tope de tamaño.
+- [x] Tools: `list_projects`, `get_project`, `list_folders`, `get_score_overview`, `read_bars`.
+- [x] Límite de llamadas por usuario y minuto, y registro de llamadas visible en el
+      panel de admin.
+- Verificado en local con el cliente oficial del SDK: una partitura de 216 compases y 10
+  pistas se lee entera en 13 llamadas, con ~4.800 tokens en la respuesta mayor.
+- [ ] Pendiente para darla por cerrada: desplegar y repetir la prueba con Claude Code
+      contra `https://mu6.es/mcp` (`claude mcp add --transport http musix
+      https://mu6.es/mcp --header "Authorization: Bearer …"`).
 
 **M2 — OAuth y aplicaciones conectadas**
 - [ ] Metadatos, `/authorize` con consentimiento, `/token`, `/revoke`, CIMD (y DCR si
@@ -424,7 +432,7 @@ Cada fase se despliega y se usa antes de empezar la siguiente.
 
 | Riesgo | Mitigación |
 |---|---|
-| alphaTex pierde información al ir y volver (efectos, voces, letras) | Probarlo en M1 con un corpus de partituras reales. Si falla, `write_bars` se limita a lo que conserva y el resto va por `apply_score_ops` |
+| alphaTex pierde información al ir y volver (efectos, voces, letras) | Medido en M1 con el corpus de AlphaTab (534 ficheros, 2.055 rangos): la **lectura** no falla nunca; al **reimportar** el alphaTex leído, 8 rangos no se pueden importar (articulaciones de percusión, armónicos) y 3 pierden notas. Además, los compases vacíos al final de un rango desaparecen al reimportar. Para `write_bars` (M3): validar cada escritura reimportándola y comparando nº de compases y notas, y dejar percusión para `apply_score_ops` |
 | El protocolo y los clientes cambian entre fases | Servidor de doble era; revisar la especificación al empezar cada fase |
 | Un modelo destroza una partitura | ETag obligatorio en las escrituras del MCP + versiones (M3) antes de abrir la escritura a nadie más |
 | Coste de CPU en minibox (audio, render) | Solo admins hasta M5; cuotas; engines pesados sin instalar |
