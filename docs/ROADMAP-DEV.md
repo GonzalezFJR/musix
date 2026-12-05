@@ -24,7 +24,8 @@
 - ✅ **Fase 6 — MIDI→Musix**: conversor (mido + cuantización a semicorcheas) →
   Score API → `.mu6`. Endpoints `POST /api/projects/from-midi` y
   `POST /api/audio/jobs/{id}/to-project`; botón en Audio Lab.
-- 🕒 **Fase 7** (diferida): asistente IA.
+- 🕒 **Fase 7** (diferida): asistente IA. **Replanteada como servidor MCP** (el usuario
+  trae su propio cliente LLM): ver [PLAN-MEJORAS-Y-MCP.md](PLAN-MEJORAS-Y-MCP.md).
 
 ## Decisiones tomadas
 

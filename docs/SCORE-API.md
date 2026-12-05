@@ -102,6 +102,15 @@ envían en lote a `POST /api/score/{id}/ops` (atómico: todo o nada). Lista viva
 Todos requieren autenticación y operan sobre proyectos del usuario actual. (En el
 despliegue local `dev`, sin login, actúas como admin.)
 
+> **Experimental, solo admins.** Toda la Score API (incluidos `GET /ops` y `GET /health`)
+> exige un rol de `EXPERIMENTAL_ROLES` (por defecto `admin`); el resto recibe **403**.
+> Se abrirá a más usuarios junto con el servidor MCP — ver
+> [PLAN-MEJORAS-Y-MCP.md](PLAN-MEJORAS-Y-MCP.md).
+>
+> **ETag compartido con el editor.** `PATCH /api/projects/{id}` (el guardado del editor
+> web) acepta el mismo `expected_etag` y responde **409** si la partitura cambió, así que
+> una edición hecha por esta API ya no se pisa en silencio desde una pestaña abierta.
+
 | Método | Ruta | Descripción |
 |---|---|---|
 | `GET` | `/api/score/{id}` | IR + `etag` actual (`has_score=false` si aún no tiene) |

@@ -16,13 +16,21 @@ Navegador ──HTTPS──> EC2 (nginx + certbot)  ──tailscale──>  mini
   `/etc/letsencrypt/live/mu6.es/`. Renovación automática por certbot.
 - **minibox** (`ssh minibox`, tailscale 100.105.44.45): corre el stack docker de Musix
   (y otras webs, cada una en su puerto). Musix expone **:8088** (Caddy interno → web + /api).
+  Servicios: `api` (FastAPI + sidecar Node `score-engine`), `audio-worker` (misma imagen,
+  ejecuta los jobs del Audio Lab), `web` (nginx con la SPA) y `caddy`.
 - **AWS**: DynamoDB single-table `musix_users` (us-east-1, con GSI1 y GSI3) + bucket S3 `mu6`.
 - El código vive en `~/musix` en minibox (repo git, `origin` = GitHub).
   Los secretos están en `~/musix/.env` (NO versionado).
 
 ## Flujo de despliegue (de ahora en adelante)
 
-1. **En local**: haz los cambios y pruébalos (`tsc --noEmit`, `vite build`, smoke del backend).
+1. **En local**: haz los cambios y pruébalos:
+   ```bash
+   (cd apps/api && pip install -e ".[dev]" && pytest -q)   # backend (SQLite, sin AWS)
+   (cd apps/web && npm run build)                           # tsc --noEmit + vite build
+   ```
+   La CI de GitHub (`.github/workflows/ci.yml`) repite esto y además construye la imagen
+   Docker del backend en cada push a `main`/`dev`. No despliegues con la CI en rojo.
 2. **Commit + push** a `main`:
    ```bash
    git add -A && git commit -m "..." && git push origin main
@@ -48,7 +56,11 @@ Navegador ──HTTPS──> EC2 (nginx + certbot)  ──tailscale──>  mini
 Desde minibox (local al stack):
 ```bash
 curl -s http://localhost:8088/api/health           # {"status":"ok"}
-curl -s http://localhost:8088/api/public-config     # claves públicas
+curl -s http://localhost:8088/api/public-config     # claves públicas; registration_enabled=false
+docker compose -f docker-compose.prod.yml ps        # api (healthy), audio-worker, web, caddy
+# Sidecar AlphaTab dentro de la imagen (Score API / MIDI→proyecto):
+docker compose -f docker-compose.prod.yml exec api python -c \
+  "from app.services import score_engine as se; print(se.available())"   # True
 ```
 Desde fuera (edge real):
 ```bash
@@ -60,6 +72,25 @@ U=$(grep ^ADMIN_USERNAME= .env|cut -d= -f2-); P=$(grep ^ADMIN_PASSWORD= .env|cut
 curl -s https://mu6.es/api/auth/login --data-urlencode "username=$U" --data-urlencode "password=$P"
 ```
 Logs: `docker compose -f docker-compose.prod.yml logs -f api`
+
+## Acceso y roles
+
+- **Registro público cerrado** (`ALLOW_REGISTRATION=false`, forzado en
+  `docker-compose.prod.yml`). Las cuentas se crean **por invitación** desde
+  `/adminpanel` → *Invitaciones*: se envía un enlace por email (y se muestra una vez en
+  pantalla por si el correo no llega). El invitado elige contraseña o entra con Google
+  con ese mismo email.
+- **Superadmin**: emails de `SUPERADMIN_EMAILS` en `.env` (y el `ADMIN_USERNAME`
+  sembrado). Siempre es admin, no se puede degradar ni borrar y es el único que nombra,
+  degrada o invita admins. Puede entrar con Google sin invitación (la cuenta se crea).
+- **Roles**: `admin`, `standard` (por defecto), `pro` (reservado; hoy = `standard`). Los
+  roles antiguos `free`/`invited` se leen como `standard`.
+- **Funciones experimentales** = todo lo que ejecuta trabajo en el backend: render MP3 e
+  instrumentos SFZ, Audio Lab, Score API y MIDI→proyecto. Solo `EXPERIMENTAL_ROLES`
+  (por defecto `admin`). El resto de cuentas —y quien entra sin cuenta en `/try`— usa
+  solo lo que corre en el navegador; las cuentas además guardan proyectos y carpetas.
+- La regla vive en `apps/api/app/access.py` + `deps.py` (`ExperimentalUser`,
+  `SuperAdminUser`). El frontend solo oculta lo vetado; quien manda es el backend (403).
 
 ## Notas importantes
 
@@ -97,7 +128,21 @@ minibox sale por WiFi y la **descarga grande desde GitHub por HTTPS es lenta/ine
   no `S3_BUCKET_NAME="mu6"`.
 - Variables propias de producción ya fijadas: `PUBLIC_BASE_URL=https://mu6.es`,
   `ALLOWED_ORIGINS=https://mu6.es,https://www.mu6.es`. `DYNAMODB_ENDPOINT_URL` lo fuerza a
-  vacío `docker-compose.prod.yml` (usa AWS real).
+  vacío `docker-compose.prod.yml` (usa AWS real), que también fija
+  `ALLOW_REGISTRATION=false` y `CLIENT_IP_HEADER=X-Real-IP`.
+- **`SUPERADMIN_EMAILS=<email>`** debe estar en `.env` (no se versiona el email). Sin
+  ella, el único superadmin es el `ADMIN_USERNAME` sembrado.
+
+### Imagen del backend
+- Un solo `apps/api/Dockerfile` para dev y prod, con **contexto = raíz del repo** (necesita
+  `apps/score-engine` y `apps/web/alphatab-fork.tgz`). Targets: `prod` (con sfizz, el de
+  producción) y `dev` (sin sfizz, build rápido; lo usa `docker-compose.dev.yml` y la CI).
+- El **primer build tras este cambio tarda** (compila sfizz e instala librosa; ~1,4 GB de
+  imagen). Los siguientes reutilizan capas: un cambio en `apps/api/app` solo rehace la
+  última.
+- Engines de audio por build-arg (en `.env` o en el entorno al construir):
+  `INSTALL_AUDIO_ANALYSIS` (por defecto `true`: librosa, essentia, yt-dlp),
+  `INSTALL_SEPARATION` y `INSTALL_TRANSCRIPTION` (por defecto `false`: pesados, torch).
 
 ### AWS
 - Tabla y bucket ya existen. Para (re)crear o validar conectividad e índices:

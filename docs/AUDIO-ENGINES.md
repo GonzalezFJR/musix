@@ -8,6 +8,12 @@ engine sin sus deps aparece como **no disponible** en el catálogo en lugar de r
 
 `GET /api/audio/engines` devuelve el catálogo con `available` por engine.
 
+> **Experimental, solo admins.** Todo `/api/audio/*` exige un rol de `EXPERIMENTAL_ROLES`
+> (por defecto `admin`). La ingesta por URL solo admite enlaces `https` de YouTube.
+> En producción los ejecuta el servicio `audio-worker` de `docker-compose.prod.yml`; la
+> imagen trae los engines de análisis (`INSTALL_AUDIO_ANALYSIS=true`) y deja separación y
+> transcripción sin instalar (build-args `INSTALL_SEPARATION` / `INSTALL_TRANSCRIPTION`).
+
 ## Análisis (`kind=analysis`)
 
 | id | deps | GPU | salida | estado |
