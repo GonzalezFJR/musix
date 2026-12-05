@@ -6,7 +6,7 @@ from datetime import timedelta
 import pytest
 
 from app.db.sqlite import SqliteRepositories
-from app.models import Folder, Invitation, Project, User, utcnow
+from app.models import ApiToken, Folder, Invitation, McpCall, Project, User, utcnow
 
 
 def test_sqlite_migrates_legacy_roles(tmp_path):
@@ -111,6 +111,49 @@ def test_dynamo_invitations(dynamo):
     assert dynamo.invitations.get("ana@example.com") is None
     # Las invitaciones no se mezclan con el listado de usuarios (comparten GSI1).
     assert dynamo.users.list_all()[0] == []
+
+
+def test_dynamo_api_tokens_and_mcp_log(dynamo):
+    now = utcnow()
+    user = dynamo.users.create(User(email="pat@example.com", role="admin"))
+    old = ApiToken(user_id=user.id, name="viejo", token_hash="h1", prefix="mu6_pat_aaaa",
+                   created_at=now - timedelta(days=2))
+    new = ApiToken(user_id=user.id, name="nuevo", token_hash="h2", prefix="mu6_pat_bbbb",
+                   created_at=now, expires_at=now + timedelta(days=30))
+    dynamo.api_tokens.create(old)
+    dynamo.api_tokens.create(new)
+    dynamo.api_tokens.create(ApiToken(user_id="otro", name="ajeno", token_hash="h3"))
+
+    assert [t.name for t in dynamo.api_tokens.list_for_user(user.id)] == ["nuevo", "viejo"]
+    found = dynamo.api_tokens.get_by_hash("h2")
+    assert found.id == new.id and found.scopes == ["projects:read"] and found.expires_at == new.expires_at
+    assert found.last_used_at is None and dynamo.api_tokens.get_by_hash("nope") is None
+
+    found.last_used_at = now
+    dynamo.api_tokens.touch(found)
+    assert dynamo.api_tokens.get_by_hash("h2").last_used_at == now
+
+    # Revocar es inmediato, y `touch` no resucita un token ya borrado.
+    dynamo.api_tokens.delete(old)
+    assert dynamo.api_tokens.get_by_hash("h1") is None
+    old.last_used_at = now
+    dynamo.api_tokens.touch(old)
+    assert dynamo.api_tokens.get_by_hash("h1") is None
+
+    # Borrar al usuario se lleva sus tokens (viven fuera de su partición).
+    dynamo.users.delete(user)
+    assert dynamo.api_tokens.get_by_hash("h2") is None
+    assert dynamo.api_tokens.get_by_hash("h3") is not None
+
+    for i, tool in enumerate(("list_projects", "read_bars")):
+        dynamo.mcp_log.record(
+            McpCall(id=f"0{i}", user_id=user.id, email=user.email, token_name="nuevo", tool=tool,
+                    ok=i == 0, error="" if i == 0 else "boom", duration_ms=12, chars=345)
+        )
+    calls = dynamo.mcp_log.recent(10)
+    assert [(c.tool, c.ok, c.error) for c in calls] == [("read_bars", False, "boom"), ("list_projects", True, "")]
+    assert calls[0].duration_ms == 12 and calls[0].chars == 345 and calls[0].created_at
+    assert len(dynamo.mcp_log.recent(1)) == 1
 
 
 def test_dynamo_roles_and_stats(dynamo):

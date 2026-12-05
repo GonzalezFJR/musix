@@ -8,12 +8,15 @@
 //   validate  stdin {score}                 → {ok, errors?, score, ir}
 //   to-ir     stdin {score}                 → {ok, ir}
 //   apply     stdin {score?, ops:[...]}     → {ok, score, ir, results} | {ok:false, error}
+//   overview  stdin {score}                 → {ok, overview}   (resumen, sin compases)
+//   read      stdin {score, track, from, to?, format?, maxChars?} → {ok, ...rango}
 //
 // `score` es el JSON de AlphaTab (objeto). Si `apply` no recibe score, parte de una
 // partitura nueva mínima. Salida siempre con exit code 0; el campo `ok` indica éxito.
 import { finish, toJsonObject, fromJsonObject, newScore, settings } from "./build.mjs";
 import { scoreToIr } from "./ir.mjs";
 import { applyOps, OP_NAMES } from "./ops.mjs";
+import { overview, readBars } from "./read.mjs";
 
 async function readStdin() {
   const chunks = [];
@@ -61,6 +64,14 @@ async function main() {
       const results = applyOps(score, input.ops || []);
       finish(score); // valida el resultado
       return out({ ok: true, results, score: toJsonObject(score), ir: scoreToIr(score) });
+    }
+
+    case "overview":
+      return out({ ok: true, overview: overview(loadScore(input)) });
+
+    case "read": {
+      const { score: _score, ...opts } = input;
+      return out({ ok: true, ...readBars(loadScore(input), opts) });
     }
 
     default:

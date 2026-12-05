@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 
 import { useAuth } from "../auth/AuthContext";
+import McpTokensSection from "../components/McpTokensSection";
 import { THEMES, THEME_LABELS, useTheme, type Theme } from "../theme/ThemeContext";
 
 export default function SettingsPage() {
@@ -107,6 +108,9 @@ export default function SettingsPage() {
           </div>
         </form>
       </section>
+
+      {/* Conexión MCP: solo para quien tiene acceso (de momento, administradores) */}
+      {user?.mcp && <McpTokensSection />}
 
       {/* Cuenta */}
       <section className="card p-6">

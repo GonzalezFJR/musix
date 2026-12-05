@@ -9,12 +9,14 @@ from __future__ import annotations
 from typing import Optional, Protocol
 
 from ..models import (
+    ApiToken,
     AudioJob,
     ContactMessage,
     Folder,
     GlobalStats,
     Invitation,
     LoginEvent,
+    McpCall,
     PasswordResetToken,
     Project,
     User,
@@ -71,6 +73,21 @@ class InvitationRepository(Protocol):
     def list_all(self) -> list[Invitation]: ...
 
 
+class ApiTokenRepository(Protocol):
+    def create(self, token: ApiToken) -> ApiToken: ...
+    def list_for_user(self, user_id: str) -> list[ApiToken]: ...
+    # Verificación en cada petición al MCP: por hash del secreto.
+    def get_by_hash(self, token_hash: str) -> Optional[ApiToken]: ...
+    def delete(self, token: ApiToken) -> None: ...
+    def delete_for_user(self, user_id: str) -> None: ...
+    def touch(self, token: ApiToken) -> None: ...  # persiste `last_used_at`
+
+
+class McpLogRepository(Protocol):
+    def record(self, call: McpCall) -> None: ...
+    def recent(self, limit: int = 100) -> list[McpCall]: ...
+
+
 class ContactRepository(Protocol):
     def create(self, message: ContactMessage) -> ContactMessage: ...
     def list_recent(
@@ -108,6 +125,8 @@ class Repositories(Protocol):
     events: EventRepository
     reset_tokens: ResetTokenRepository
     invitations: InvitationRepository
+    api_tokens: ApiTokenRepository
+    mcp_log: McpLogRepository
     contacts: ContactRepository
     stats: StatsRepository
     jobs: JobRepository

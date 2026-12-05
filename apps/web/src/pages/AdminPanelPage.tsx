@@ -7,6 +7,7 @@ import {
   ApiError,
   type AdminInvitation,
   type AdminInvitationCreated,
+  type AdminMcpCall,
   type AdminStats,
   type AdminUserDetail,
   type AdminUserSummary,
@@ -74,8 +75,10 @@ export default function AdminPanelPage() {
   const [inviting, setInviting] = useState(false);
   const [lastInvite, setLastInvite] = useState<AdminInvitationCreated | null>(null);
   const [copied, setCopied] = useState(false);
+  const [mcpCalls, setMcpCalls] = useState<AdminMcpCall[]>([]);
 
   useEffect(() => {
+    api.adminMcpCalls().then(setMcpCalls).catch(() => {});
     api.adminStats().then(setStats).catch((e) => setError(errorText(e)));
     api.adminUsers().then((r) => setUsers(r.users)).catch((e) => setError(errorText(e)));
     api.adminInvitations().then(setInvitations).catch((e) => setError(errorText(e)));
@@ -181,6 +184,52 @@ export default function AdminPanelPage() {
                     <td className="px-4 py-2 text-slate-300">{e.email || e.user_id}</td>
                     <td className="px-4 py-2 text-right tabular-nums text-slate-400">
                       {fmtDateTime(e.created_at)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* ── Actividad del MCP ─────────────────────────────────────── */}
+      {mcpCalls.length > 0 && (
+        <section className="mb-8">
+          <h2 className="mb-1 text-lg font-semibold text-white">Actividad del MCP</h2>
+          <p className="mb-3 text-sm text-slate-400">
+            Últimas llamadas de clientes de IA conectados con un token personal.
+          </p>
+          <div className="card max-h-72 overflow-auto p-0">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-ink-700 text-left text-xs uppercase tracking-wide text-slate-500">
+                  <th className="px-4 py-2 font-medium">Cuándo</th>
+                  <th className="px-4 py-2 font-medium">Usuario · token</th>
+                  <th className="px-4 py-2 font-medium">Herramienta</th>
+                  <th className="px-4 py-2 text-right font-medium">Tiempo</th>
+                  <th className="px-4 py-2 text-right font-medium">Tamaño</th>
+                </tr>
+              </thead>
+              <tbody>
+                {mcpCalls.map((c) => (
+                  <tr key={c.id} className="border-b border-ink-800 last:border-0">
+                    <td className="px-4 py-2 tabular-nums text-slate-400">{fmtDateTime(c.created_at)}</td>
+                    <td className="px-4 py-2 text-slate-300">
+                      {c.email || c.user_id}
+                      <span className="text-slate-500"> · {c.token_name}</span>
+                    </td>
+                    <td className="px-4 py-2">
+                      <span className="font-mono text-xs text-slate-200">{c.tool}</span>
+                      {!c.ok && (
+                        <span className="ml-2 text-xs text-red-300" title={c.error}>
+                          error
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-2 text-right tabular-nums text-slate-400">{c.duration_ms} ms</td>
+                    <td className="px-4 py-2 text-right tabular-nums text-slate-400">
+                      {c.chars.toLocaleString("es")} car.
                     </td>
                   </tr>
                 ))}

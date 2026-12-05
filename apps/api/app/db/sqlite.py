@@ -21,12 +21,14 @@ from pathlib import Path
 from typing import Optional
 
 from ..models import (
+    ApiToken,
     AudioJob,
     ContactMessage,
     Folder,
     GlobalStats,
     Invitation,
     LoginEvent,
+    McpCall,
     PasswordResetToken,
     Project,
     User,
@@ -95,6 +97,31 @@ CREATE TABLE IF NOT EXISTS invitations (
     invited_by TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS api_tokens (
+    token_hash   TEXT PRIMARY KEY,
+    id           TEXT NOT NULL,
+    user_id      TEXT NOT NULL,
+    name         TEXT NOT NULL DEFAULT '',
+    prefix       TEXT NOT NULL DEFAULT '',
+    scopes       TEXT NOT NULL DEFAULT '[]',
+    created_at   TEXT NOT NULL,
+    expires_at   TEXT,
+    last_used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS api_tokens_user ON api_tokens (user_id, created_at);
+CREATE TABLE IF NOT EXISTS mcp_calls (
+    id          TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    email       TEXT NOT NULL DEFAULT '',
+    token_id    TEXT NOT NULL DEFAULT '',
+    token_name  TEXT NOT NULL DEFAULT '',
+    tool        TEXT NOT NULL,
+    ok          INTEGER NOT NULL DEFAULT 1,
+    error       TEXT NOT NULL DEFAULT '',
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    chars       INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS contacts (
     id         TEXT PRIMARY KEY,
@@ -269,6 +296,7 @@ class _UserRepository:
             self._db.conn.execute("DELETE FROM projects WHERE owner_id = ?", (user.id,))
             self._db.conn.execute("DELETE FROM folders WHERE owner_id = ?", (user.id,))
             self._db.conn.execute("DELETE FROM login_events WHERE user_id = ?", (user.id,))
+            self._db.conn.execute("DELETE FROM api_tokens WHERE user_id = ?", (user.id,))
             self._db.conn.execute("DELETE FROM users WHERE id = ?", (user.id,))
             self._db.bump(
                 user_delta=-1,
@@ -550,6 +578,89 @@ class _InvitationRepository:
         return [self._from_row(r) for r in rows]
 
 
+class _ApiTokenRepository:
+    def __init__(self, db: "_Db"):
+        self._db = db
+
+    @staticmethod
+    def _from_row(r: sqlite3.Row) -> ApiToken:
+        return ApiToken(
+            id=r["id"], user_id=r["user_id"], name=r["name"], token_hash=r["token_hash"],
+            prefix=r["prefix"], scopes=json.loads(r["scopes"] or "[]"),
+            created_at=_dt(r["created_at"]), expires_at=_dt(r["expires_at"]),
+            last_used_at=_dt(r["last_used_at"]),
+        )
+
+    def create(self, token: ApiToken) -> ApiToken:
+        with self._db.lock, self._db.conn:
+            self._db.conn.execute(
+                "INSERT INTO api_tokens (token_hash, id, user_id, name, prefix, scopes, "
+                "created_at, expires_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (token.token_hash, token.id, token.user_id, token.name, token.prefix,
+                 json.dumps(token.scopes), _iso(token.created_at), _iso(token.expires_at),
+                 _iso(token.last_used_at)),
+            )
+        return token
+
+    def list_for_user(self, user_id: str) -> list[ApiToken]:
+        with self._db.lock:
+            rows = self._db.conn.execute(
+                "SELECT * FROM api_tokens WHERE user_id = ? ORDER BY created_at DESC, id DESC",
+                (user_id,),
+            ).fetchall()
+        return [self._from_row(r) for r in rows]
+
+    def get_by_hash(self, token_hash: str) -> Optional[ApiToken]:
+        with self._db.lock:
+            row = self._db.conn.execute(
+                "SELECT * FROM api_tokens WHERE token_hash = ?", (token_hash,)
+            ).fetchone()
+        return self._from_row(row) if row else None
+
+    def delete(self, token: ApiToken) -> None:
+        with self._db.lock, self._db.conn:
+            self._db.conn.execute("DELETE FROM api_tokens WHERE token_hash = ?", (token.token_hash,))
+
+    def delete_for_user(self, user_id: str) -> None:
+        with self._db.lock, self._db.conn:
+            self._db.conn.execute("DELETE FROM api_tokens WHERE user_id = ?", (user_id,))
+
+    def touch(self, token: ApiToken) -> None:
+        with self._db.lock, self._db.conn:
+            self._db.conn.execute(
+                "UPDATE api_tokens SET last_used_at = ? WHERE token_hash = ?",
+                (_iso(token.last_used_at), token.token_hash),
+            )
+
+
+class _McpLogRepository:
+    def __init__(self, db: "_Db"):
+        self._db = db
+
+    def record(self, call: McpCall) -> None:
+        with self._db.lock, self._db.conn:
+            self._db.conn.execute(
+                "INSERT INTO mcp_calls (id, user_id, email, token_id, token_name, tool, ok, "
+                "error, duration_ms, chars, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (call.id, call.user_id, call.email, call.token_id, call.token_name, call.tool,
+                 int(call.ok), call.error, call.duration_ms, call.chars, _iso(call.created_at)),
+            )
+
+    def recent(self, limit: int = 100) -> list[McpCall]:
+        with self._db.lock:
+            rows = self._db.conn.execute(
+                "SELECT * FROM mcp_calls ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [
+            McpCall(
+                id=r["id"], user_id=r["user_id"], email=r["email"], token_id=r["token_id"],
+                token_name=r["token_name"], tool=r["tool"], ok=bool(r["ok"]), error=r["error"],
+                duration_ms=r["duration_ms"], chars=r["chars"], created_at=_dt(r["created_at"]),
+            )
+            for r in rows
+        ]
+
+
 class _ContactRepository:
     def __init__(self, db: "_Db"):
         self._db = db
@@ -801,6 +912,8 @@ class SqliteRepositories:
         self.events = _EventRepository(db)
         self.reset_tokens = _ResetTokenRepository(db)
         self.invitations = _InvitationRepository(db)
+        self.api_tokens = _ApiTokenRepository(db)
+        self.mcp_log = _McpLogRepository(db)
         self.contacts = _ContactRepository(db)
         self.stats = _StatsRepository(db)
         self.jobs = _JobRepository(db)

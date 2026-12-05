@@ -14,6 +14,12 @@
 		reverse_proxy api:8000
 	}
 
+	# Servidor MCP y sus metadatos OAuth (RFC 9728 / 8414): también los sirve la API.
+	@mcp path /mcp /.well-known/oauth-*
+	handle @mcp {
+		reverse_proxy api:8000
+	}
+
 	# Resto → frontend estático (Nginx dentro del contenedor web)
 	handle {
 		reverse_proxy web:80

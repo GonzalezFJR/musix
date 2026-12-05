@@ -10,6 +10,7 @@ from ..deps import AdminUser, Repos
 from ..models import ROLES, Invitation, User, utcnow
 from ..schemas import (
     AdminContactList,
+    AdminMcpCall,
     AdminInvitationCreate,
     AdminInvitationCreated,
     AdminInvitationRead,
@@ -214,6 +215,14 @@ def admin_list_contacts(
         messages=[ContactMessageRead(**m.model_dump()) for m in messages],
         next_cursor=next_cursor,
     )
+
+
+@router.get("/mcp-calls", response_model=list[AdminMcpCall])
+def admin_list_mcp_calls(
+    admin: AdminUser, repos: Repos, limit: int = Query(100, ge=1, le=500)
+) -> list[AdminMcpCall]:
+    """Últimas llamadas a herramientas del servidor MCP (quién, qué, cuánto tardó)."""
+    return [AdminMcpCall(**c.model_dump(exclude={"token_id"})) for c in repos.mcp_log.recent(limit)]
 
 
 @router.post("/recompute-stats", response_model=AdminStats)

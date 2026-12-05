@@ -40,6 +40,15 @@ class Settings(BaseSettings):
     # Roles con acceso a las funciones EXPERIMENTALES de backend (render MP3,
     # Audio Lab, Score API, conversión MIDI). Coma-separados.
     experimental_roles: str = "admin"
+    # ── Servidor MCP (`/mcp`) ─────────────────────────────────────
+    # Roles que pueden conectar clientes MCP con un token personal. Coma-separados.
+    mcp_enabled: bool = True
+    mcp_roles: str = "admin"
+    # Límite de llamadas a herramientas por usuario y minuto.
+    mcp_calls_per_minute: int = 60
+    # Tokens personales vivos por usuario, y días que se conserva el registro.
+    mcp_max_tokens_per_user: int = 10
+    mcp_log_ttl_days: int = 30
     # Cabecera con la IP real del cliente cuando hay un proxy de confianza delante
     # (en producción el nginx de la EC2 fija X-Real-IP). Vacío = IP del socket.
     client_ip_header: str = ""
@@ -118,6 +127,10 @@ class Settings(BaseSettings):
     @property
     def experimental_role_set(self) -> frozenset[str]:
         return frozenset(r.strip().lower() for r in self.experimental_roles.split(",") if r.strip())
+
+    @property
+    def mcp_role_set(self) -> frozenset[str]:
+        return frozenset(r.strip().lower() for r in self.mcp_roles.split(",") if r.strip())
 
     @property
     def google_enabled(self) -> bool:

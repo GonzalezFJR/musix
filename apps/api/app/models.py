@@ -90,6 +90,47 @@ class Invitation(BaseModel):
     expires_at: datetime
 
 
+# Permisos que puede llevar un token personal (y, en el futuro, uno de OAuth).
+SCOPE_PROJECTS_READ = "projects:read"
+TOKEN_SCOPES = (SCOPE_PROJECTS_READ,)
+
+
+class ApiToken(BaseModel):
+    """Token personal para conectar clientes MCP (Claude Code, scripts…).
+
+    El secreto se muestra una sola vez al crearlo; aquí solo vive su hash. No sirve
+    como sesión web: únicamente lo acepta el servidor MCP (`/mcp`).
+    """
+
+    id: str = Field(default_factory=new_id)
+    user_id: str
+    name: str
+    token_hash: str
+    # Primeros caracteres del secreto, para reconocerlo en la lista.
+    prefix: str = ""
+    scopes: list[str] = Field(default_factory=lambda: [SCOPE_PROJECTS_READ])
+    created_at: datetime = Field(default_factory=utcnow)
+    expires_at: Optional[datetime] = None
+    last_used_at: Optional[datetime] = None
+
+
+class McpCall(BaseModel):
+    """Registro de una llamada a una herramienta del servidor MCP (auditoría)."""
+
+    id: str = Field(default_factory=new_id)
+    user_id: str
+    email: str = ""
+    token_id: str = ""
+    token_name: str = ""
+    tool: str
+    ok: bool = True
+    error: str = ""
+    duration_ms: int = 0
+    # Tamaño de la respuesta en caracteres (≈ 4 por token): para vigilar el coste.
+    chars: int = 0
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class Folder(BaseModel):
     """Directorio del dashboard. `parent_id` apunta a otra carpeta (subdirectorios)."""
 

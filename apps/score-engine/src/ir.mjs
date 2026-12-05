@@ -3,7 +3,7 @@
 // mutaciones se hacen con operaciones sobre el modelo real (ops.mjs).
 import { durationName } from "./build.mjs";
 
-function midiToName(midi) {
+export function midiToName(midi) {
   const NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
   if (typeof midi !== "number" || Number.isNaN(midi)) return null;
   return NAMES[((midi % 12) + 12) % 12] + (Math.floor(midi / 12) - 1);
@@ -35,7 +35,7 @@ function beatToIr(beat, index) {
   return out;
 }
 
-function barToIr(bar, index) {
+export function barToIr(bar, index) {
   const mb = bar.masterBar;
   return {
     index,

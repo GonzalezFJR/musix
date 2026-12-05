@@ -25,8 +25,10 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      // En desarrollo, redirige /api al backend de FastAPI.
+      // En desarrollo, redirige /api (y el servidor MCP) al backend de FastAPI.
       "/api": "http://localhost:8000",
+      "/mcp": "http://localhost:8000",
+      "/.well-known": "http://localhost:8000",
     },
   },
   // AlphaTab usa Web Workers/AudioWorklets; evita pre-bundlearlo.

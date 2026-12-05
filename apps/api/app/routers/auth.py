@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
 
-from ..access import has_experimental_access, is_superadmin, is_superadmin_email
+from ..access import has_experimental_access, has_mcp_access, is_superadmin, is_superadmin_email
 from ..config import get_settings
 from ..deps import CurrentUser, Repos, client_ip
 from ..models import DEFAULT_ROLE, THEMES, Invitation, LoginEvent, PasswordResetToken, User, utcnow
@@ -57,6 +57,7 @@ def user_read(user: User) -> UserRead:
         **user.model_dump(),
         is_superadmin=is_superadmin(user),
         experimental=has_experimental_access(user),
+        mcp=has_mcp_access(user),
     )
 
 

@@ -78,3 +78,13 @@ def verify_state(token: str) -> dict | None:
     except jwt.PyJWTError:
         return None
     return payload if payload.get("typ") == TOKEN_STATE else None
+
+
+# ── Tokens personales (MCP) ──────────────────────────────────────
+# Prefijo reconocible: permite a los escáneres de secretos detectarlos y deja claro
+# qué es si aparece en un log. El resto son 32 bytes aleatorios.
+PAT_PREFIX = "mu6_pat_"
+
+
+def new_personal_token() -> str:
+    return PAT_PREFIX + secrets.token_urlsafe(32)

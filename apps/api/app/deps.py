@@ -3,7 +3,7 @@ from typing import Annotated, Optional
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 
-from .access import has_experimental_access, is_superadmin
+from .access import has_experimental_access, has_mcp_access, is_superadmin
 from .config import get_settings
 from .db import Repositories, get_repositories
 from .models import User
@@ -93,6 +93,16 @@ def require_experimental(user: Annotated[User, Depends(get_current_user)]) -> Us
     return user
 
 
+def require_mcp(user: Annotated[User, Depends(get_current_user)]) -> User:
+    """Quien puede conectar clientes MCP (y, por tanto, gestionar tokens personales)."""
+    if not has_mcp_access(user):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "El acceso por MCP es experimental: de momento solo está disponible para administradores.",
+        )
+    return user
+
+
 def client_ip(request: Request) -> Optional[str]:
     """IP del cliente. Detrás del edge se toma de la cabecera de confianza
     configurada (CLIENT_IP_HEADER, p. ej. X-Real-IP fijada por nginx)."""
@@ -108,4 +118,5 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 AdminUser = Annotated[User, Depends(require_admin)]
 SuperAdminUser = Annotated[User, Depends(require_superadmin)]
 ExperimentalUser = Annotated[User, Depends(require_experimental)]
+McpUser = Annotated[User, Depends(require_mcp)]
 Repos = Annotated[Repositories, Depends(get_repos)]

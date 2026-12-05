@@ -33,11 +33,22 @@ def _entry() -> tuple[str, str]:
 
 
 def _run(command: str, payload: dict[str, Any], *, timeout: float = 30.0) -> dict:
+    return _run_bytes(command, json.dumps(payload).encode(), timeout=timeout)
+
+
+def _with_raw_score(raw: bytes, extra: dict[str, Any]) -> bytes:
+    """Cuerpo `{"score": <raw>, ...extra}` sin decodificar el `.mu6` en Python: una
+    partitura real pesa megas y aquí solo hace falta pasársela al sidecar."""
+    tail = json.dumps(extra).encode()
+    return b'{"score":' + raw + (b"," + tail[1:] if extra else b"}")
+
+
+def _run_bytes(command: str, body: bytes, *, timeout: float = 30.0) -> dict:
     node_bin, entry = _entry()
     try:
         proc = subprocess.run(
             [node_bin, entry, command],
-            input=json.dumps(payload).encode(),
+            input=body,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=timeout,
@@ -88,6 +99,31 @@ def apply(score: Optional[dict], ops: list[dict], meta: Optional[dict] = None) -
     if meta:
         payload["meta"] = meta
     return _run("apply", payload)
+
+
+def overview(raw: bytes) -> dict:
+    """Resumen de un `.mu6` (bytes tal cual están guardados): metadatos, pistas, nº de
+    compases, cambios de compás/tempo/armadura, secciones y repeticiones."""
+    return _run_bytes("overview", _with_raw_score(raw, {}))["overview"]
+
+
+def read_bars(
+    raw: bytes,
+    *,
+    track: int,
+    from_bar: int,
+    to_bar: Optional[int] = None,
+    fmt: str = "alphatex",
+    max_chars: int = 20000,
+) -> dict:
+    """Un rango de compases de una pista, en alphaTex (compacto) o IR. Si no cabe en
+    `max_chars`, el sidecar acorta el rango y lo indica (`truncated`, `nextFrom`)."""
+    extra: dict[str, Any] = {"track": track, "from": from_bar, "format": fmt, "maxChars": max_chars}
+    if to_bar is not None:
+        extra["to"] = to_bar
+    data = _run_bytes("read", _with_raw_score(raw, extra))
+    data.pop("ok", None)
+    return data
 
 
 def available() -> bool:

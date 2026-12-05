@@ -5,11 +5,13 @@ from __future__ import annotations
 from functools import lru_cache
 
 from .base import (
+    ApiTokenRepository,
     ContactRepository,
     EventRepository,
     FolderRepository,
     InvitationRepository,
     JobRepository,
+    McpLogRepository,
     ProjectRepository,
     Repositories,
     ResetTokenRepository,
@@ -25,6 +27,8 @@ __all__ = [
     "EventRepository",
     "ResetTokenRepository",
     "InvitationRepository",
+    "ApiTokenRepository",
+    "McpLogRepository",
     "ContactRepository",
     "StatsRepository",
     "JobRepository",

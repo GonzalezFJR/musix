@@ -7,6 +7,9 @@ Centralizado aquí para que routers, deps y esquemas usen la misma regla.
   • Funciones experimentales (todo lo que ejecuta trabajo en el backend: render
     MP3, Audio Lab, Score API, conversión MIDI): solo roles de EXPERIMENTAL_ROLES
     (por defecto, `admin`). El resto de usuarios usa lo que corre en el navegador.
+  • Servidor MCP: roles de MCP_ROLES (por defecto, `admin`). Se comprueba en cada
+    llamada con el rol actual, así que degradar a alguien corta su acceso aunque
+    su token siga vivo.
 """
 
 from __future__ import annotations
@@ -25,3 +28,8 @@ def is_superadmin(user: User) -> bool:
 
 def has_experimental_access(user: User) -> bool:
     return user.role in get_settings().experimental_role_set
+
+
+def has_mcp_access(user: User) -> bool:
+    settings = get_settings()
+    return settings.mcp_enabled and user.role in settings.mcp_role_set

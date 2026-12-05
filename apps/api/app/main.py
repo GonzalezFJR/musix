@@ -5,15 +5,24 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from starlette.routing import Route
+
 from .config import get_settings
 from .database import init_db
-from .routers import admin, audio, auth, contact, folders, instruments, projects, render, score
+from .routers import admin, audio, auth, contact, folders, instruments, projects, render, score, tokens
 from .schemas import PublicConfig
 from .storage import get_storage
 from .storage.caching import CachingStorage
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
+
+# Servidor MCP (`/mcp`): se construye aquí y se arranca en el lifespan.
+mcp_endpoint = None
+if settings.mcp_enabled:
+    from .mcp_server import McpEndpoint
+
+    mcp_endpoint = McpEndpoint()
 
 
 async def _cache_sweeper() -> None:
@@ -43,7 +52,11 @@ async def lifespan(app: FastAPI):
         logger.exception("Fallo sincronizando soundbanks desde S3")
     sweeper = asyncio.create_task(_cache_sweeper())
     try:
-        yield
+        if mcp_endpoint is not None:
+            async with mcp_endpoint.run():
+                yield
+        else:
+            yield
     finally:
         sweeper.cancel()
 
@@ -67,6 +80,11 @@ app.include_router(audio.router)
 app.include_router(render.router)
 app.include_router(instruments.router)
 app.include_router(admin.router)
+app.include_router(tokens.router)
+if mcp_endpoint is not None:
+    # `/mcp` y `/.well-known/oauth-protected-resource/mcp` (RFC 9728).
+    for path in mcp_endpoint.paths:
+        app.router.routes.append(Route(path, endpoint=mcp_endpoint))
 
 
 @app.get("/api/health", tags=["meta"])

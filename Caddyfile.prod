@@ -1,9 +1,15 @@
 # Caddy interno para despliegue tras un edge (nginx en la EC2 hace TLS).
-# Sirve la SPA y enruta /api/* al backend, todo por HTTP en :80 (sin ACME).
+# Sirve la SPA y enruta /api/* y /mcp al backend, todo por HTTP en :80 (sin ACME).
 :80 {
 	encode gzip zstd
 
 	handle /api/* {
+		reverse_proxy api:8000
+	}
+
+	# Servidor MCP y sus metadatos OAuth (RFC 9728 / 8414): también los sirve la API.
+	@mcp path /mcp /.well-known/oauth-*
+	handle @mcp {
 		reverse_proxy api:8000
 	}
 

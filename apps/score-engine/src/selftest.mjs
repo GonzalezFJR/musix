@@ -4,6 +4,7 @@ import assert from "node:assert";
 import { newScore, toJsonObject, fromJsonObject, finish } from "./build.mjs";
 import { scoreToIr } from "./ir.mjs";
 import { applyOps } from "./ops.mjs";
+import { overview, readBars } from "./read.mjs";
 
 let n = 0;
 const ok = (m) => { n++; console.log(`  ✓ ${m}`); };
@@ -82,6 +83,59 @@ const ok = (m) => { n++; console.log(`  ✓ ${m}`); };
   assert.equal(v.length, 1);
   assert.equal(v[0].notes[0].pitch, 72);
   ok("updateNote / removeBeat funcionan");
+}
+
+// 6) lectura acotada (MCP): resumen y rangos en alphaTex / IR
+{
+  const s = newScore({ title: "Lectura", tempo: 100, tuning: [64, 59, 55, 50, 45, 40] });
+  const ops = [{ op: "setMeta", tempo: 100 }];
+  for (let b = 1; b < 12; b++) ops.push({ op: "appendBar", numerator: b === 6 ? 3 : 4, denominator: 4 });
+  for (let b = 2; b < 10; b++) {
+    for (let i = 0; i < 4; i++) ops.push({ op: "addBeat", track: 0, bar: b, duration: "quarter", notes: [{ string: 1 + (i % 3), fret: b }] });
+  }
+  applyOps(s, ops);
+  finish(s);
+  // Pasa por JSON como en producción (el sidecar siempre recibe el `.mu6`).
+  const score = finish(fromJsonObject(toJsonObject(s)));
+
+  const ov = overview(score);
+  assert.equal(ov.bars, 12);
+  assert.equal(ov.meta.title, "Lectura");
+  assert.deepEqual(ov.tracks[0].activeBars, [[2, 9]]);
+  assert.equal(ov.tracks[0].notation, "tab");
+  assert.deepEqual(ov.tracks[0].tuning, ["E4", "B3", "G3", "D3", "A2", "E2"]);
+  assert.deepEqual(ov.tempo, [{ bar: 0, bpm: 100 }]);
+  assert.ok(ov.time.some((t) => t.bar === 6 && t.time === "3/4"), "cambio de compás en el resumen");
+  ok("overview resume pistas, compases activos, tempo y cambios de compás");
+
+  const r = readBars(score, { track: 0, from: 4, to: 6 });
+  assert.equal(r.from, 4);
+  assert.equal(r.to, 6);
+  assert.equal(r.bars, 12);
+  assert.equal(r.nextFrom, 7);
+  assert.equal(r.context.tempo, 100);
+  assert.equal(r.context.time, "4/4");
+  assert.deepEqual(r.content.match(/^\/\/ bar \d+$/gm), ["// bar 4", "// bar 5", "// bar 6"]);
+  // alphaTex numera las cuerdas desde la aguda (1); el modelo/IR, desde la grave.
+  assert.ok(r.content.includes("4.6.4"), "traste.cuerda.duración en alphaTex");
+  assert.ok(!r.content.includes("Lectura"), "sin cabecera de metadatos en cada lectura");
+  ok("read devuelve el rango pedido en alphaTex con etiquetas de compás absolutas");
+
+  const small = readBars(score, { track: 0, from: 0, maxChars: 500 });
+  assert.ok(small.to < 11 && small.truncated && small.nextFrom === small.to + 1, "se acorta al límite");
+  assert.ok(small.content.length <= 500 || small.to === small.from);
+  ok("read acorta el rango para respetar maxChars");
+
+  const ir = readBars(score, { track: 0, from: 2, to: 3, format: "ir" });
+  const parsed = JSON.parse(ir.content);
+  assert.deepEqual(parsed.bars.map((b) => b.index), [2, 3]);
+  assert.equal(parsed.bars[0].voices[0][0].notes[0].fret, 2);
+  ok("read en formato IR conserva los índices reales");
+
+  assert.throws(() => readBars(score, { track: 3 }), /pista 3/);
+  assert.throws(() => readBars(score, { track: 0, from: 40 }), /compás 40/);
+  assert.throws(() => readBars(score, { track: 0, from: 5, to: 2 }), /menor/);
+  ok("read rechaza pistas y rangos inexistentes");
 }
 
 console.log(`\nOK — ${n} grupos de aserciones pasados`);

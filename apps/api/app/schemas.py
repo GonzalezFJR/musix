@@ -40,6 +40,8 @@ class UserRead(BaseModel):
     is_superadmin: bool = False
     # Puede usar las funciones experimentales de backend (render, Audio Lab…).
     experimental: bool = False
+    # Puede conectar clientes MCP (y crear tokens personales para ello).
+    mcp: bool = False
 
 
 class UserProfileUpdate(BaseModel):
@@ -319,3 +321,40 @@ class ContactMessageRead(BaseModel):
 class AdminContactList(BaseModel):
     messages: list[ContactMessageRead]
     next_cursor: Optional[str] = None
+
+
+# ── Tokens personales / MCP ──────────────────────────────────────
+class ApiTokenCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    # Días de validez; None = no caduca (se puede revocar en cualquier momento).
+    expires_in_days: Optional[int] = Field(default=90, ge=1, le=366)
+
+
+class ApiTokenRead(BaseModel):
+    id: str
+    name: str
+    prefix: str
+    scopes: list[str]
+    created_at: datetime
+    expires_at: Optional[datetime] = None
+    last_used_at: Optional[datetime] = None
+
+
+class ApiTokenCreated(ApiTokenRead):
+    # El secreto completo: solo se devuelve aquí, una vez.
+    token: str
+    # URL del servidor MCP a la que conectar el cliente.
+    mcp_url: str
+
+
+class AdminMcpCall(BaseModel):
+    id: str
+    user_id: str
+    email: str
+    token_name: str
+    tool: str
+    ok: bool
+    error: str
+    duration_ms: int
+    chars: int
+    created_at: datetime

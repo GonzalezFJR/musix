@@ -42,3 +42,21 @@ class FailureLimiter:
         with self._lock:
             for k in keys:
                 self._hits.pop(k, None)
+
+
+class RateLimiter:
+    """Tope de eventos por clave y ventana (p. ej. llamadas al MCP por usuario)."""
+
+    def __init__(self, max_events: int, window_seconds: int) -> None:
+        self._inner = FailureLimiter(max_events, window_seconds)
+
+    def allow(self, key: str) -> bool:
+        """Cuenta un evento; False si la clave ya agotó su cupo en la ventana."""
+        if self._inner.blocked(key):
+            return False
+        self._inner.fail(key)
+        return True
+
+    def reset(self) -> None:
+        with self._inner._lock:
+            self._inner._hits.clear()

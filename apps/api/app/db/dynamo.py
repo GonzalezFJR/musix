@@ -15,6 +15,8 @@ Tipos de item (atributo `type`):
   login_event     pk=USER#{uid}           sk=LOGIN#{ulid}
   reset_token     pk=RESET#{token}        sk=RESET        (TTL nativo)
   invitation      pk=INVITE#{email}       sk=INVITE       (TTL nativo; GSI1 "INVITES")
+  api_token       pk=PAT#{hash}           sk=PAT          (GSI1 "PATS#{uid}"; TTL si caduca)
+  mcp_call        pk=MCPLOG               sk={ulid}       (TTL nativo)
   contact         pk=CONTACT              sk=MSG#{ulid}
   stats           pk=STATS                sk=GLOBAL       (contadores ADD)
 """
@@ -32,12 +34,14 @@ from boto3.dynamodb.conditions import Attr, Key
 
 from ..config import get_settings
 from ..models import (
+    ApiToken,
     AudioJob,
     ContactMessage,
     Folder,
     GlobalStats,
     Invitation,
     LoginEvent,
+    McpCall,
     PasswordResetToken,
     Project,
     User,
@@ -208,6 +212,7 @@ class _DynamoUserRepository:
         self._t.delete_item(Key={"pk": f"EMAIL#{_email_key(user.email)}", "sk": "EMAIL"})
         if user.google_sub:
             self._t.delete_item(Key={"pk": f"GOOGLE#{user.google_sub}", "sk": "GOOGLE"})
+        _DynamoApiTokenRepository(self._t).delete_for_user(user.id)
         _stats_bump(
             self._t,
             user_delta=-1,
@@ -515,6 +520,135 @@ class _DynamoInvitationRepository:
         return [self._from_item(it) for it in items]
 
 
+# ── Tokens personales y registro del MCP ─────────────────────────
+class _DynamoApiTokenRepository:
+    """El item se guarda bajo el hash del secreto: verificar un token es un
+    `get_item` con lectura consistente, y revocarlo surte efecto al instante. La
+    lista por usuario va por GSI1 (consistencia eventual, solo para la pantalla)."""
+
+    def __init__(self, table):
+        self._t = table
+
+    @staticmethod
+    def _key(token_hash: str) -> dict:
+        return {"pk": f"PAT#{token_hash}", "sk": "PAT"}
+
+    @staticmethod
+    def _from_item(it: dict) -> ApiToken:
+        return ApiToken(
+            id=it["id"],
+            user_id=it["user_id"],
+            name=it.get("name", ""),
+            token_hash=it["token_hash"],
+            prefix=it.get("prefix", ""),
+            scopes=list(it.get("scopes") or []),
+            created_at=_dt(it.get("created_at")),
+            expires_at=_dt(it.get("expires_at")),
+            last_used_at=_dt(it.get("last_used_at")),
+        )
+
+    def create(self, token: ApiToken) -> ApiToken:
+        item = {
+            **self._key(token.token_hash),
+            "type": "api_token",
+            "gsi1pk": f"PATS#{token.user_id}",
+            "gsi1sk": f"{_iso(token.created_at)}#{token.id}",
+            "id": token.id,
+            "user_id": token.user_id,
+            "name": token.name,
+            "token_hash": token.token_hash,
+            "prefix": token.prefix,
+            "scopes": list(token.scopes),
+            "created_at": _iso(token.created_at),
+        }
+        if token.expires_at:
+            item["expires_at"] = _iso(token.expires_at)
+            item["ttl"] = int(token.expires_at.timestamp())
+        self._t.put_item(Item=item)
+        return token
+
+    def list_for_user(self, user_id: str) -> list[ApiToken]:
+        items = _query_all(
+            self._t,
+            IndexName="GSI1",
+            KeyConditionExpression=Key("gsi1pk").eq(f"PATS#{user_id}"),
+            ScanIndexForward=False,
+        )
+        return [self._from_item(it) for it in items]
+
+    def get_by_hash(self, token_hash: str) -> Optional[ApiToken]:
+        resp = self._t.get_item(Key=self._key(token_hash), ConsistentRead=True)
+        it = resp.get("Item")
+        return self._from_item(it) if it else None
+
+    def delete(self, token: ApiToken) -> None:
+        self._t.delete_item(Key=self._key(token.token_hash))
+
+    def delete_for_user(self, user_id: str) -> None:
+        for token in self.list_for_user(user_id):
+            self.delete(token)
+
+    def touch(self, token: ApiToken) -> None:
+        try:
+            self._t.update_item(
+                Key=self._key(token.token_hash),
+                UpdateExpression="SET last_used_at = :t",
+                ConditionExpression=Attr("pk").exists(),  # no resucitar uno revocado
+                ExpressionAttributeValues={":t": _iso(token.last_used_at)},
+            )
+        except self._t.meta.client.exceptions.ConditionalCheckFailedException:
+            pass
+
+
+class _DynamoMcpLogRepository:
+    def __init__(self, table):
+        self._t = table
+
+    def record(self, call: McpCall) -> None:
+        ttl_days = get_settings().mcp_log_ttl_days
+        self._t.put_item(
+            Item={
+                "pk": "MCPLOG",
+                "sk": call.id,
+                "type": "mcp_call",
+                "user_id": call.user_id,
+                "email": call.email,
+                "token_id": call.token_id,
+                "token_name": call.token_name,
+                "tool": call.tool,
+                "ok": call.ok,
+                "error": call.error,
+                "duration_ms": call.duration_ms,
+                "chars": call.chars,
+                "created_at": _iso(call.created_at),
+                "ttl": int(call.created_at.timestamp()) + ttl_days * 86400,
+            }
+        )
+
+    def recent(self, limit: int = 100) -> list[McpCall]:
+        resp = self._t.query(
+            KeyConditionExpression=Key("pk").eq("MCPLOG"),
+            ScanIndexForward=False,
+            Limit=limit,
+        )
+        return [
+            McpCall(
+                id=it["sk"],
+                user_id=it.get("user_id", ""),
+                email=it.get("email", ""),
+                token_id=it.get("token_id", ""),
+                token_name=it.get("token_name", ""),
+                tool=it.get("tool", ""),
+                ok=bool(it.get("ok", True)),
+                error=it.get("error", ""),
+                duration_ms=_int(it.get("duration_ms")),
+                chars=_int(it.get("chars")),
+                created_at=_dt(it.get("created_at")),
+            )
+            for it in resp.get("Items", [])
+        ]
+
+
 # ── Contacto ─────────────────────────────────────────────────────
 class _DynamoContactRepository:
     def __init__(self, table):
@@ -761,6 +895,8 @@ class DynamoRepositories:
         self.events = _DynamoEventRepository(table)
         self.reset_tokens = _DynamoResetTokenRepository(table)
         self.invitations = _DynamoInvitationRepository(table)
+        self.api_tokens = _DynamoApiTokenRepository(table)
+        self.mcp_log = _DynamoMcpLogRepository(table)
         self.contacts = _DynamoContactRepository(table)
         self.stats = _DynamoStatsRepository(table)
         self.jobs = _DynamoJobRepository(table)

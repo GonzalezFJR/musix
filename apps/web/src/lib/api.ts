@@ -67,6 +67,8 @@ export interface User {
   is_superadmin: boolean;
   // Puede usar las funciones experimentales de backend (render MP3, Audio Lab…).
   experimental: boolean;
+  // Puede conectar clientes MCP (y crear tokens personales para ello).
+  mcp: boolean;
 }
 export interface ProfileUpdate {
   display_name?: string;
@@ -170,6 +172,32 @@ export interface AdminInvitation {
 export interface AdminInvitationCreated extends AdminInvitation {
   invite_url: string;
   email_sent: boolean;
+}
+// Token personal para conectar clientes MCP. El secreto solo viaja al crearlo.
+export interface ApiToken {
+  id: string;
+  name: string;
+  prefix: string;
+  scopes: string[];
+  created_at: string;
+  expires_at: string | null;
+  last_used_at: string | null;
+}
+export interface ApiTokenCreated extends ApiToken {
+  token: string;
+  mcp_url: string;
+}
+export interface AdminMcpCall {
+  id: string;
+  user_id: string;
+  email: string;
+  token_name: string;
+  tool: string;
+  ok: boolean;
+  error: string;
+  duration_ms: number;
+  chars: number;
+  created_at: string;
 }
 export interface InvitationInfo {
   email: string;
@@ -400,6 +428,21 @@ export const api = {
   adminDeleteInvitation(email: string) {
     return request<void>(`/admin/invitations/${encodeURIComponent(email)}`, { method: "DELETE" });
   },
+  adminMcpCalls(limit = 100) {
+    return request<AdminMcpCall[]>(`/admin/mcp-calls?limit=${limit}`);
+  },
+
+  // ── Tokens personales (MCP) ──────────────────────────────────
+  tokens() {
+    return request<ApiToken[]>("/tokens");
+  },
+  createToken(name: string, expires_in_days: number | null) {
+    return request<ApiTokenCreated>("/tokens", jsonBody("POST", { name, expires_in_days }));
+  },
+  revokeToken(id: string) {
+    return request<void>(`/tokens/${id}`, { method: "DELETE" });
+  },
+
   adminContacts(cursor: string | null = null, limit = 50) {
     const q = new URLSearchParams({ limit: String(limit) });
     if (cursor) q.set("cursor", cursor);
