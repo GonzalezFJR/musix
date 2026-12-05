@@ -9,7 +9,8 @@ services:
 
   api:
     build:
-      context: ./apps/api
+      context: .
+      dockerfile: apps/api/Dockerfile
     restart: unless-stopped
     environment:
       # ── DynamoDB (single-table) ──
@@ -26,7 +27,8 @@ services:
       # ── Seguridad / flujo público ──
       SECRET_KEY: ${SECRET_KEY}
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-10080}
-      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-true}
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
+      SUPERADMIN_EMAILS: ${SUPERADMIN_EMAILS:-}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-}

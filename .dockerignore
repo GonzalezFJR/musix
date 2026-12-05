@@ -1,0 +1,23 @@
+# Contexto de build = raíz del repo (imagen del backend). Fuera todo lo que no
+# hace falta para construir: acelera el envío del contexto y evita que secretos
+# o datos locales acaben en una capa.
+.git
+.github
+.env
+.env.*
+!.env.example
+**/node_modules
+**/dist
+**/.vite
+**/__pycache__
+**/*.egg-info
+**/.pytest_cache
+**/.venv
+vendor
+soundbanks
+data
+docs
+PLAN.md
+apps/api/tests
+apps/web/src
+apps/web/public

@@ -5,24 +5,59 @@
 #
 # Uso en minibox:
 #   docker compose -f docker-compose.prod.yml up -d --build
+
+# Entorno y volúmenes compartidos por la API y el worker de audio.
+x-api-env: &api-env
+  # Forzar AWS real (ignorar cualquier endpoint local que hubiera en .env).
+  DYNAMODB_ENDPOINT_URL: ""
+  SOUNDBANKS_DIR: /soundbanks
+  # Registro público CERRADO: las cuentas se crean por invitación desde el panel
+  # de admin. Los superadmins se declaran en .env (SUPERADMIN_EMAILS=…).
+  ALLOW_REGISTRATION: "false"
+  # IP real del visitante: la fija el nginx de la EC2 (proxy_set_header X-Real-IP).
+  CLIENT_IP_HEADER: X-Real-IP
+
+x-api-volumes: &api-volumes
+  - file-data:/data/files
+  - soundbanks-data:/soundbanks
+
 services:
   api:
     build:
-      context: ./apps/api
+      # Contexto = raíz del repo: el Dockerfile necesita apps/api,
+      # apps/score-engine y apps/web/alphatab-fork.tgz (sidecar AlphaTab).
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: prod
+      args:
+        # Engines del Audio Lab (experimental, solo admins). Análisis (librosa) va
+        # por defecto; separación/transcripción son pesados (torch) y minibox es CPU.
+        INSTALL_AUDIO_ANALYSIS: "${INSTALL_AUDIO_ANALYSIS:-true}"
+        INSTALL_SEPARATION: "${INSTALL_SEPARATION:-false}"
+        INSTALL_TRANSCRIPTION: "${INSTALL_TRANSCRIPTION:-false}"
+    image: musix-api
     restart: unless-stopped
     env_file: .env
-    environment:
-      # Forzar AWS real (ignorar cualquier endpoint local que hubiera en .env).
-      DYNAMODB_ENDPOINT_URL: ""
-      SOUNDBANKS_DIR: /soundbanks
-    volumes:
-      - file-data:/data/files
-      - soundbanks-data:/soundbanks
+    environment: *api-env
+    volumes: *api-volumes
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
       interval: 10s
       timeout: 5s
       retries: 5
+
+  # Worker del Audio Lab: toma jobs en cola y los ejecuta fuera del proceso de la
+  # API. Reutiliza la imagen de `api` y comparte BD (DynamoDB) y almacenamiento.
+  audio-worker:
+    image: musix-api
+    restart: unless-stopped
+    command: ["python", "-m", "app.audio.worker"]
+    env_file: .env
+    environment: *api-env
+    volumes: *api-volumes
+    depends_on:
+      api:
+        condition: service_healthy
 
   web:
     build:

@@ -1,0 +1,87 @@
+# Comprobaciones en cada push / PR: tests del backend, build de la web y build de
+# la imagen Docker del backend (la que se despliega). Lo que rompa aquí, rompería
+# el despliegue en minibox.
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    name: Backend (pytest + sidecar)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/api/pyproject.toml
+      # El sidecar score-engine (AlphaTab) lo usan los tests de la Score API.
+      - name: Instalar score-engine
+        working-directory: apps/score-engine
+        run: npm ci --no-audit --no-fund
+      - name: Selftest del score-engine
+        working-directory: apps/score-engine
+        run: npm run selftest
+      - name: Instalar backend
+        run: pip install -e "apps/api[dev]"
+      - name: Tests
+        working-directory: apps/api
+        run: pytest -q
+
+  web:
+    name: Frontend (tsc + vite build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Instalar dependencias
+        working-directory: apps/web
+        run: npm ci --no-audit --no-fund
+      - name: Typecheck + build
+        working-directory: apps/web
+        run: npm run build
+
+  docker:
+    name: Imagen del backend (target dev)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      # Target `dev` = misma imagen que producción sin compilar sfizz (minutos de
+      # C++ que no cambian con el código). Sin engines de audio para ir rápido.
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/api/Dockerfile
+          target: dev
+          build-args: |
+            INSTALL_AUDIO_ANALYSIS=false
+          load: true
+          tags: musix-api:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: La imagen arranca y el sidecar responde
+        run: |
+          docker run --rm -e DB_BACKEND=sqlite -e SQLITE_PATH=/tmp/m.db -e S3_BUCKET_NAME= \
+            -e FILES_DIR=/tmp/files musix-api:ci python -c "
+          import app.main
+          from app.services import score_engine as se
+          assert se.available(), 'score-engine no disponible en la imagen'
+          assert se.new_score({'title': 'CI'})['ir']['tracks']
+          print('imagen OK')"

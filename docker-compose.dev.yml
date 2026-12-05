@@ -1,6 +1,6 @@
 # Despliegue LOCAL de desarrollo.
 #
-# Diferencias frente a docker-compose.yml (producción):
+# Diferencias frente a docker-compose.prod.yml (producción):
 #   • Metadatos en SQLite (un fichero en el volumen `dev-data`), sin DynamoDB.
 #   • Ficheros en disco local (volumen `dev-data`), sin S3.
 #   • AUTH_DISABLED=true → sin login ni registro: se entra directo como admin.
@@ -37,10 +37,12 @@ x-api-volumes: &api-volumes
 services:
   api:
     build:
-      # Contexto = raíz del repo: el Dockerfile.dev necesita apps/api,
+      # Contexto = raíz del repo: el Dockerfile necesita apps/api,
       # apps/score-engine y apps/web/alphatab-fork.tgz (sidecar AlphaTab).
       context: .
-      dockerfile: apps/api/Dockerfile.dev
+      dockerfile: apps/api/Dockerfile
+      # Mismo Dockerfile que producción, sin compilar sfizz (build rápido).
+      target: dev
       args:
         # Engines de separación (Fase 4): pesados (torch). Pon "true" para instalarlos
         # (demucs + audio-separator). Off por defecto para builds rápidos.
