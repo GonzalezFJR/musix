@@ -88,5 +88,10 @@ export const SAMPLES: Sample[] = [
     label: "Línea de bajo (graves) — se anima",
     frames: melody([28, 31, 33, 35, 36, 38, 40, 43]),
   },
+  {
+    id: "chromatic",
+    label: "Escala cromática Do5–Re7 (alteraciones en vientos) — se anima",
+    frames: melody(Array.from({ length: 27 }, (_, i) => 72 + i)),
+  },
   { id: "empty", label: "Silencio (nada suena)", frames: [frame([])] },
 ];

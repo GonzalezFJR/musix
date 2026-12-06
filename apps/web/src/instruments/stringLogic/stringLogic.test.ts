@@ -328,3 +328,14 @@ describe("digitación automática", () => {
     expect(performance.now() - t1).toBeLessThan(100);
   });
 });
+
+describe("digitación de la partitura", () => {
+  it("solo se conserva si se usa la tablatura", async () => {
+    const { positionsFor } = await import("./index");
+    const { frame, note, GUITAR_STANDARD } = await import("../samples");
+    const f = frame([note(60, { string: 2, fret: 1, finger: 1 })], { trackStrings: GUITAR_STANDARD });
+    expect(positionsFor(f, GUITAR_STANDARD.tuning, 0)[0].finger).toBe(1);
+    // Ukelele: la misma nota recolocada → sin dedo.
+    expect(positionsFor(f, [69, 64, 60, 67], 0)[0].finger).toBeUndefined();
+  });
+});

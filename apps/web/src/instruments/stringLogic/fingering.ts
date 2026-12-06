@@ -342,14 +342,16 @@ export function positionsFor(
   const used = new Set<number>();
   const placedFrets: number[] = [];
   const out: Position[] = [];
-  const push = (n: ActiveNote, string: number, fret: number) => {
+  // La digitación de la partitura solo vale si se toca tal cual la tablatura; al
+  // recolocar la nota (otra afinación, otro instrumento) ese dedo ya no corresponde.
+  const push = (n: ActiveNote, string: number, fret: number, keepFinger = false) => {
     used.add(string);
     if (fret > c.capo) placedFrets.push(fret);
     out.push({
       string,
       fret,
       midi: n.midi,
-      finger: n.finger,
+      finger: keepFinger ? n.finger : undefined,
       color: n.color,
       attack: n.attack,
       tied: n.tied,
@@ -360,7 +362,7 @@ export function positionsFor(
 
   const pending: ActiveNote[] = [];
   for (const n of [...frame.notes].sort((a, b) => b.midi - a.midi)) {
-    if (fromTab && n.string != null && n.fret != null) push(n, n.string, n.fret + c.capo);
+    if (fromTab && n.string != null && n.fret != null) push(n, n.string, n.fret + c.capo, true);
     else pending.push(n);
   }
 

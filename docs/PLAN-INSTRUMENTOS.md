@@ -1,6 +1,7 @@
 # Plan: instrumentos animados en el editor
 
-Estado: **WP0 hecho (6 dic 2026)**; WP1–WP4 en curso en paralelo. Lo leen personas y los agentes que implementan cada
+Estado: **WP0–WP5 hechos (6 dic 2026)**: los 8 instrumentos integrados en el editor, sin desplegar aún.
+Pendiente: ver «Limitaciones conocidas» al final. Lo leen personas y los agentes que implementan cada
 paquete en paralelo; cada paquete trabaja solo en su carpeta y respeta los contratos de
 la sección 3.
 
@@ -431,3 +432,20 @@ export interface InstrumentDefinition<O = Record<string, unknown>> {
   armónica, saxo; bends y slides animados (se marcan con una flecha simple);
   entrada de notas tocando el instrumento dibujado. Quedan apuntados como siguiente
   paso.
+
+## 10. Limitaciones conocidas (tras WP5)
+
+- Las anotaciones (nombres, dedos, acorde, escala) las dibuja cada vista; no hizo falta
+  la carpeta común `annotations/`.
+- Banjo y mandolina: si la pista trae un diagrama de acorde de otro instrumento, se
+  ignora y se calcula la forma propia. La 5.ª cuerda del banjo no se mueve con la
+  cejilla (cejilla parcial pendiente).
+- La forma del acorde aún no guía la colocación de las notas sueltas; los dedos que
+  calcula la digitación automática no se muestran (solo los de la partitura).
+- `SequenceStep` aún no guarda el instante exacto de cada paso (`at`): con varias voces
+  a la vez, el orden de la secuencia es aproximado.
+- Digitaciones de vientos por revisar con un músico: Do natural en tin whistle
+  (horquilla frente a medio agujero), Re de la 2.ª octava, y algunas posiciones agudas de
+  la flauta barroca.
+- Rendimiento: con los 8 instrumentos a la vez, unas 5 tareas de ~50 ms cada 4 s; con
+  uno o dos, ninguna.

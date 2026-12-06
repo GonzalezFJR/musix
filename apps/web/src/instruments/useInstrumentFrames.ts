@@ -2,7 +2,7 @@
 // en cada posición del reproductor (también en pausa y al saltar), con
 // requestAnimationFrame y solo si cambió lo que suena (frameKey).
 import type * as alphaTab from "@coderline/alphatab";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import type { ChordNotation } from "../lib/chords";
 import type { ScaleAssignment } from "../lib/scales";
@@ -24,8 +24,37 @@ interface Args {
   scoreRev: number;
 }
 
-export function useInstrumentFrames(a: Args): Record<string, InstrumentFrame> {
-  const [frames, setFrames] = useState<Record<string, InstrumentFrame>>({});
+/**
+ * Almacén de frames fuera de React: el visor (enorme) no se vuelve a renderizar en cada
+ * nota; solo los docks suscritos, y dentro de ellos solo las tarjetas cuyo frame cambió.
+ */
+export interface FrameStore {
+  get(): Record<string, InstrumentFrame>;
+  subscribe(fn: () => void): () => void;
+}
+function createFrameStore() {
+  let frames: Record<string, InstrumentFrame> = {};
+  const subs = new Set<() => void>();
+  return {
+    get: () => frames,
+    set(next: Record<string, InstrumentFrame>) {
+      frames = next;
+      subs.forEach((f) => f());
+    },
+    subscribe(fn: () => void) {
+      subs.add(fn);
+      return () => subs.delete(fn);
+    },
+  };
+}
+
+/** Lectura de los frames desde un componente (se re-renderiza solo al cambiar). */
+export function useFrames(store: FrameStore): Record<string, InstrumentFrame> {
+  return useSyncExternalStore(store.subscribe, store.get);
+}
+
+export function useInstrumentFrames(a: Args): FrameStore {
+  const [store] = useState(createFrameStore);
   const argsRef = useRef(a);
   argsRef.current = a;
   const keysRef = useRef<Record<string, string>>({});
@@ -63,12 +92,11 @@ export function useInstrumentFrames(a: Args): Record<string, InstrumentFrame> {
     if (Object.keys(keysRef.current).length !== Object.keys(keys).length) changed = true;
     if (!changed) return;
     keysRef.current = keys;
-    setFrames((prev) => {
-      // Conserva el objeto de los que no cambiaron (evita re-render de sus dibujos).
-      const merged: Record<string, InstrumentFrame> = {};
-      for (const id of Object.keys(next)) merged[id] = prev[id] && keysEqual(prev[id], next[id]) ? prev[id] : next[id];
-      return merged;
-    });
+    // Conserva el objeto de los que no cambiaron (sus tarjetas no se repintan).
+    const prev = store.get();
+    const merged: Record<string, InstrumentFrame> = {};
+    for (const id of Object.keys(next)) merged[id] = prev[id] && keysEqual(prev[id], next[id]) ? prev[id] : next[id];
+    store.set(merged);
   };
   const schedule = () => {
     if (!rafRef.current) rafRef.current = requestAnimationFrame(compute);
@@ -108,7 +136,7 @@ export function useInstrumentFrames(a: Args): Record<string, InstrumentFrame> {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [a.configs, a.playing, a.editBeat, a.notation, a.trackColors, a.scales, a.enabled]);
 
-  return frames;
+  return store;
 }
 
 function keysEqual(a: InstrumentFrame, b: InstrumentFrame) {

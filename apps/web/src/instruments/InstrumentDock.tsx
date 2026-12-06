@@ -1,12 +1,13 @@
 // Dock de instrumentos: abajo (grandes apilados a todo el ancho, pequeños en fila) o a
 // la derecha (columnas verticales). Cada tarjeta lleva una cabecera fina con el
 // nombre, la pista, el acorde y accesos rápidos.
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 
 import Icon from "../components/ui/Icon";
 import type { ChordNotation } from "../lib/chords";
 import { INSTRUMENTS } from "./registry";
 import type { DockPlacement, InstrumentFrame, TrackSummary, VisualizerConfig } from "./types";
+import { useFrames, type FrameStore } from "./useInstrumentFrames";
 
 const HEADER = 26;
 const EMPTY_FRAME: InstrumentFrame = {
@@ -22,7 +23,7 @@ const EMPTY_FRAME: InstrumentFrame = {
 interface Props {
   side: "bottom" | "right";
   configs: VisualizerConfig[];
-  frames: Record<string, InstrumentFrame>;
+  frames: FrameStore;
   tracks: TrackSummary[];
   notation: ChordNotation;
   onChange: (c: VisualizerConfig) => void;
@@ -37,7 +38,8 @@ export function effectivePlacement(c: VisualizerConfig, compact: boolean): DockP
   return compact ? "bottom-small" : c.placement;
 }
 
-export default function InstrumentDock({ side, configs, frames, tracks, notation, onChange, onSettings, compact = false }: Props) {
+export default function InstrumentDock({ side, configs, frames: store, tracks, notation, onChange, onSettings, compact = false }: Props) {
+  const frames = useFrames(store);
   const visible = configs.filter((c) => {
     if (!c.visible) return false;
     const p = effectivePlacement(c, compact);
@@ -59,7 +61,7 @@ export default function InstrumentDock({ side, configs, frames, tracks, notation
             onSettings={onSettings}
             orientation="vertical"
             size="large"
-            style={{ width: INSTRUMENTS[c.kind].dockWidth ?? 180 }}
+            boxW={INSTRUMENTS[c.kind].dockWidth ?? 180}
             compact={compact}
           />
         ))}
@@ -86,7 +88,7 @@ export default function InstrumentDock({ side, configs, frames, tracks, notation
           onSettings={onSettings}
           orientation="horizontal"
           size="large"
-          style={{ height: INSTRUMENTS[c.kind].dockHeight.large + HEADER }}
+          boxH={INSTRUMENTS[c.kind].dockHeight.large + HEADER}
           compact={compact}
         />
       ))}
@@ -103,11 +105,8 @@ export default function InstrumentDock({ side, configs, frames, tracks, notation
               onSettings={onSettings}
               orientation="horizontal"
               size="small"
-              style={{
-                height: INSTRUMENTS[c.kind].dockHeight.small + HEADER,
-                flex: "1 1 320px",
-                minWidth: 0,
-              }}
+              boxH={INSTRUMENTS[c.kind].dockHeight.small + HEADER}
+              grow
               compact={compact}
             />
           ))}
@@ -117,7 +116,8 @@ export default function InstrumentDock({ side, configs, frames, tracks, notation
   );
 }
 
-function Card({
+// Memorizada: con el frame sin cambiar (mismo objeto) la tarjeta no se repinta.
+const Card = memo(function Card({
   config,
   frame,
   tracks,
@@ -126,7 +126,9 @@ function Card({
   onSettings,
   orientation,
   size,
-  style,
+  boxW,
+  boxH,
+  grow,
   compact,
 }: {
   config: VisualizerConfig;
@@ -137,7 +139,11 @@ function Card({
   onSettings: (id: string) => void;
   orientation: "horizontal" | "vertical";
   size: "large" | "small";
-  style: React.CSSProperties;
+  /** Ancho fijo (dock derecho) o alto fijo (dock inferior), en px. */
+  boxW?: number;
+  boxH?: number;
+  /** Pequeñas: se reparten la fila (mínimo 320 px). */
+  grow?: boolean;
   compact: boolean;
 }) {
   const def = INSTRUMENTS[config.kind];
@@ -160,7 +166,7 @@ function Card({
   return (
     <section
       className="flex min-w-0 shrink-0 flex-col bg-ink-800"
-      style={style}
+      style={{ width: boxW, height: boxH, ...(grow ? { flex: "1 1 320px", minWidth: 0 } : {}) }}
       data-testid="instrument-card"
       data-kind={config.kind}
       aria-label={`${def.label}${track ? ` · ${track.name}` : ""}`}
@@ -177,7 +183,8 @@ function Card({
             <span className="truncate">{track.name}</span>
           </span>
         )}
-        {config.annotations.includes("chord") && f.chord && (
+        {/* El acorde lo dibuja cada instrumento; solo el piano pequeño no tiene sitio. */}
+        {config.annotations.includes("chord") && f.chord && config.kind === "piano" && size === "small" && (
           <span className="rounded bg-accent/15 px-1.5 font-semibold text-accent" data-testid="instrument-chord">
             {f.chord.name}
           </span>
@@ -232,4 +239,4 @@ function Card({
       </div>
     </section>
   );
-}
+});
