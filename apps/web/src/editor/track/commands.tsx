@@ -73,11 +73,6 @@ function changeTracks(svc: EditorServices, mutate: () => TrackMap | null, focus?
   const map = mutate();
   if (!map) return false;
   svc.tracksChanged(map);
-  // tracksChanged recarga con `renderScore(score)`, que solo pinta la PRIMERA pista,
-  // aunque el visor las marca todas como visibles al cargar. Mientras no se corrija
-  // allí, se pintan todas (no hace nada si ya lo están).
-  const api = svc.api();
-  if (api?.score && api.tracks.length !== api.score.tracks.length) api.renderTracks(api.score.tracks);
   if (focus != null) focusTrack(svc, focus, bar);
   return true;
 }

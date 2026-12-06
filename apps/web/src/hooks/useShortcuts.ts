@@ -19,6 +19,8 @@ export interface ShortcutHandlers {
   onCommandPalette?: () => void;
   /** Tecla Menú o Mayús+F10: menú contextual de la selección. */
   onContextMenuKey?: () => void;
+  /** Ctrl+↑/↓: pista anterior / siguiente. */
+  onTrackStep?: (dir: 1 | -1) => void;
   onDigit?: (d: number) => void;
   onDelete?: () => void;
   onUndo?: () => void;
@@ -58,6 +60,12 @@ export function useShortcuts(handlers: ShortcutHandlers) {
         if (!h.onCommandPalette) return;
         e.preventDefault();
         h.onCommandPalette();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        if (!h.onTrackStep || isTyping(e.target)) return;
+        e.preventDefault();
+        h.onTrackStep(e.key === "ArrowUp" ? -1 : 1);
         return;
       }
       if ((e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) && !isTyping(e.target)) {

@@ -123,7 +123,14 @@ export const trackExtension: EditorExtension = {
   },
   sections: [
     { id: "track.organize", tab: "track", title: "Organizar", order: 110, Component: OrganizeSection },
-    { id: "track.tuning", tab: "track", title: "Afinación y cejilla", order: 120, Component: TuningSection },
+    {
+      id: "track.tuning",
+      tab: "track",
+      title: "Afinación y cejilla",
+      order: 120,
+      Component: TuningSection,
+      when: (sel) => !sel.track || isStringTrack(sel.track),
+    },
     { id: "track.view", tab: "track", title: "Qué se ve", order: 130, Component: ViewSection },
   ],
 };

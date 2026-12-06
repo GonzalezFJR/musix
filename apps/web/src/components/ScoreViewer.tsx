@@ -65,7 +65,7 @@ import ContextMenu from "../editor/ContextMenu";
 import EditorPanel from "../editor/EditorPanel";
 import { EXTENSIONS } from "../editor/extensions";
 import { hitTest } from "../editor/hitTest";
-import { buildMenu, paletteEntries, type MenuNode } from "../editor/registry";
+import { buildMenu, paletteEntries, runAction, type MenuNode } from "../editor/registry";
 import type { EditorSelection, EditorServices, EditorTab, HitTarget } from "../editor/types";
 import InstrumentsPanel from "../instruments/InstrumentsPanel";
 import { availableAnnotations, summarizeTracks, TRACK_PALETTE } from "../instruments/frames";
@@ -289,6 +289,17 @@ interface CursorAt {
 interface UndoEntry {
   json: string;
   at: CursorAt | null;
+  /** Preferencias por índice de pista (deshacer un cambio de pistas las devuelve). */
+  prefs?: TrackPrefs;
+  /** Versión de la lista de pistas al guardar la entrada (cambia con tracksChanged). */
+  tracksVersion?: number;
+}
+interface TrackPrefs {
+  trackColors: Record<number, string>;
+  instruments: Record<number, TrackInstrument>;
+  descriptions: Record<number, string>;
+  lockedTracks: number[];
+  visualizers: VisualizerConfig[] | null;
 }
 
 interface Props {
@@ -457,6 +468,10 @@ export default function ScoreViewer({
 
   const [tracks, setTracks] = useState<TrackInfo[]>([]);
   const [selectedTracks, setSelectedTracks] = useState<Set<number>>(new Set()); // visibles en la partitura
+  // Pistas a dibujar en la próxima carga del modelo (renderScore → scoreLoaded). Sin esto
+  // AlphaTab dibuja solo la primera y el panel decía otra cosa.
+  const nextVisibleRef = useRef<number[] | null>(null);
+  const tracksVersionRef = useRef(0);
   const [mutedTracks, setMutedTracks] = useState<Set<number>>(new Set()); // silenciadas en reproducción
   const [soloTrack, setSoloTrack] = useState<number | null>(null);
   // Volumen de reproducción: master (0–1.5, 1 = 100%) y multiplicador por pista (0–1.5).
@@ -802,7 +817,9 @@ export default function ScoreViewer({
       }
       setScoreTitle(score.title || "Sin título");
       setTracks(score.tracks.map((t) => ({ index: t.index, name: t.name || `Pista ${t.index + 1}` })));
-      setSelectedTracks(new Set(score.tracks.map((t) => t.index)));
+      const shown = (nextVisibleRef.current ?? [0]).filter((i) => i < score.tracks.length);
+      nextVisibleRef.current = null;
+      setSelectedTracks(new Set(shown.length ? shown : score.tracks.slice(0, 1).map((t) => t.index)));
       setTrackPrograms(Object.fromEntries(score.tracks.map((t) => [t.index, t.playbackInfo?.program ?? 0])));
       // Instrumentos: por defecto SF2 con el programa GM de la pista; se respetan
       // las asignaciones guardadas por proyecto (incl. SFZ).
@@ -1224,19 +1241,56 @@ export default function ScoreViewer({
   function snapshot() {
     const j = currentJson();
     if (!j) return;
-    undoRef.current.push({ json: j, at: cursorAt() });
+    undoRef.current.push({ json: j, at: cursorAt(), prefs: trackPrefsNow(), tracksVersion: tracksVersionRef.current });
     if (undoRef.current.length > 60) undoRef.current.shift();
     redoRef.current = [];
     setUndoCount(undoRef.current.length);
     setRedoCount(0);
+  }
+  function trackPrefsNow(): TrackPrefs {
+    return {
+      trackColors,
+      instruments: trackInstruments,
+      descriptions: trackDescriptions,
+      lockedTracks,
+      visualizers,
+    };
+  }
+  // Repone las preferencias por pista (y las escribe ya: scoreLoaded relee instrumentos).
+  function applyTrackPrefs(p: TrackPrefs) {
+    setTrackColors(p.trackColors);
+    setTrackInstruments(p.instruments);
+    setTrackDescriptions(p.descriptions);
+    setLockedTracks(p.lockedTracks);
+    lockedRef.current = new Set(p.lockedTracks);
+    setVisualizers(p.visualizers);
+    try {
+      localStorage.setItem(prefsKey(projectId), JSON.stringify({ ...loadPrefs(projectId), ...p }));
+    } catch {
+      /* ignore */
+    }
+  }
+  // Carga un modelo nuevo conservando qué pistas se ven (índices del modelo nuevo).
+  function renderKeeping(score: alphaTab.model.Score, visible: Iterable<number>) {
+    const n = score.tracks.length;
+    let idx = [...new Set(visible)].filter((i) => i >= 0 && i < n).sort((a, b) => a - b);
+    if (!idx.length) idx = n ? [0] : [];
+    nextVisibleRef.current = idx;
+    apiRef.current?.renderScore(score, idx);
   }
   function loadSnapshot(entry: UndoEntry) {
     const api = apiRef.current;
     if (!api) return;
     freshLoadRef.current = false;
     dragStartRef.current = null;
+    // Solo si la lista de pistas cambió entre medias: si no, los índices siguen valiendo y
+    // no se deshacen cambios de color o candado (no pasan por el historial).
+    if (entry.prefs && entry.tracksVersion !== tracksVersionRef.current) {
+      applyTrackPrefs(entry.prefs);
+      tracksVersionRef.current = entry.tracksVersion ?? 0;
+    }
     try {
-      api.renderScore(alphaTab.model.JsonConverter.jsonToScore(entry.json));
+      renderKeeping(alphaTab.model.JsonConverter.jsonToScore(entry.json), selectedTracks);
       midiDirtyRef.current = true;
     } catch (err) {
       console.error("[edit] loadSnapshot", err);
@@ -1261,7 +1315,7 @@ export default function ScoreViewer({
   function undo() {
     const cur = currentJson();
     if (!undoRef.current.length || !cur) return;
-    redoRef.current.push({ json: cur, at: cursorAt() });
+    redoRef.current.push({ json: cur, at: cursorAt(), prefs: trackPrefsNow(), tracksVersion: tracksVersionRef.current });
     loadSnapshot(undoRef.current.pop()!);
     setUndoCount(undoRef.current.length);
     setRedoCount(redoRef.current.length);
@@ -1269,7 +1323,7 @@ export default function ScoreViewer({
   function redo() {
     const cur = currentJson();
     if (!redoRef.current.length || !cur) return;
-    undoRef.current.push({ json: cur, at: cursorAt() });
+    undoRef.current.push({ json: cur, at: cursorAt(), prefs: trackPrefsNow(), tracksVersion: tracksVersionRef.current });
     loadSnapshot(redoRef.current.pop()!);
     setUndoCount(undoRef.current.length);
     setRedoCount(redoRef.current.length);
@@ -3185,6 +3239,7 @@ export default function ScoreViewer({
     onEscape: clearSelection,
     onCommandPalette: () => hasScore && setPaletteOpen(true),
     onContextMenuKey: () => hasScore && openMenuForSelection(),
+    onTrackStep: (dir) => hasScore && svc.run(dir > 0 ? "track.next" : "track.prev"),
     onDigit: (d) => fretDigit(d),
     onDelete: () => deleteAtCursor(),
     onPlace: () => placeNoteAtCaret(),
@@ -3660,7 +3715,8 @@ export default function ScoreViewer({
       freshLoadRef.current = false;
       score.finish(api.settings);
       const json = alphaTab.model.JsonConverter.scoreToJson(score);
-      api.renderScore(alphaTab.model.JsonConverter.jsonToScore(json));
+      const added = score.tracks.slice(score.tracks.length - names.length).map((t) => t.index);
+      renderKeeping(alphaTab.model.JsonConverter.jsonToScore(json), [...selectedTracks, ...added]);
       midiDirtyRef.current = true;
       markDirty();
       setImportMsg({
@@ -4015,8 +4071,14 @@ export default function ScoreViewer({
     }
     freshLoadRef.current = false;
     api.score.finish(api.settings);
+    // Se siguen viendo las que se veían (con su índice nuevo) y las pistas nuevas.
+    const oldCount = tracks.length;
+    const images = new Set(Array.from({ length: oldCount }, (_, i) => map(i)).filter((n): n is number => n != null));
+    const fresh = api.score.tracks.map((t) => t.index).filter((i) => !images.has(i));
+    const kept = [...selectedTracks].map(map).filter((n): n is number => n != null);
+    tracksVersionRef.current = Date.now();
     const json = alphaTab.model.JsonConverter.scoreToJson(api.score);
-    api.renderScore(alphaTab.model.JsonConverter.jsonToScore(json));
+    renderKeeping(alphaTab.model.JsonConverter.jsonToScore(json), [...kept, ...fresh]);
     midiDirtyRef.current = true;
     markDirty();
   }
@@ -4070,10 +4132,7 @@ export default function ScoreViewer({
     showTab: (t: EditorTab) => setEditorTab(t),
     run: (id: string) => {
       const a = editorActionsRef.current.find((x) => x.id === id);
-      if (a) {
-        const c = { svc, sel: editorSelection() };
-        if (a.when?.(c) !== false) a.run(c);
-      }
+      if (a) runAction(a, { svc, sel: editorSelection() });
     },
     ops: {
       insertBar: insertBarRelative,

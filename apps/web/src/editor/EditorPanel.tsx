@@ -19,8 +19,18 @@ interface Props {
   rev: number;
 }
 
+function safe(f: () => boolean): boolean {
+  try {
+    return f();
+  } catch {
+    return false;
+  }
+}
+
 export default function EditorPanel({ tab, onTab, pinned, onPin, builtIn, sections, svc, sel, rev }: Props) {
-  const own = sections.filter((s) => s.tab === tab).sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+  const own = sections
+    .filter((s) => s.tab === tab && (s.when ? safe(() => s.when!(sel, svc)) : true))
+    .sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
   return (
     <div data-testid="editor-panel">
       <div role="tablist" aria-label="Panel de edición" className="sticky top-0 z-10 flex items-center gap-0.5 border-b border-ink-700 bg-ink-800 px-2 pt-2">

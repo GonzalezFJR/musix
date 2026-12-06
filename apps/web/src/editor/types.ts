@@ -232,6 +232,8 @@ export interface PanelSection {
   title: string;
   /** Orden dentro de la pestaña (las secciones propias del visor van en 0–99). */
   order?: number;
+  /** Si devuelve false, la sección no se muestra (p. ej. afinación en un piano). */
+  when?: (sel: EditorSelection, svc: EditorServices) => boolean;
   Component: ComponentType<PanelSectionProps>;
 }
 
