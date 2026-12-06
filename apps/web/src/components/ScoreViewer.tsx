@@ -1502,6 +1502,7 @@ export default function ScoreViewer({
             const { content, capacity } = voiceFill(bar, vi);
             if (capacity <= 0 || content === capacity) return;
             if (content < capacity && bar.masterBar.isAnacrusis) return;
+            if (bar.masterBar.isFreeTime) return; // tiempo libre: sin capacidad fija
             const where = [
               multiTrack ? track.name || `Pista ${track.index + 1}` : "",
               track.staves.length > 1 ? `pentagrama ${staff.index + 1}` : "",
@@ -2333,6 +2334,18 @@ export default function ScoreViewer({
   }
   // Inserta un compás vacío en la posición `index` (0..len). Copia métrica/clave/
   // armadura del compás de referencia. Devuelve el masterBar nuevo, ya enlazado.
+  // Recoloca los saltos de línea forzados (`track.lineBreaks`) tras insertar/borrar compases.
+  function shiftLineBreaks(score: alphaTab.model.Score, map: (i: number) => number | null) {
+    for (const t of score.tracks) {
+      if (!t.lineBreaks?.size) continue;
+      const next = new Set<number>();
+      for (const i of t.lineBreaks) {
+        const n = map(i);
+        if (n != null && n >= 0) next.add(n);
+      }
+      t.lineBreaks = next.size ? next : undefined;
+    }
+  }
   function insertMasterBarAt(index: number): alphaTab.model.MasterBar | null {
     const score = apiRef.current?.score;
     if (!score || score.masterBars.length === 0) return null;
@@ -2346,6 +2359,7 @@ export default function ScoreViewer({
     mb.timeSignatureCommon = ref.timeSignatureCommon;
     mb.tripletFeel = ref.tripletFeel;
     score.masterBars.splice(at, 0, mb);
+    shiftLineBreaks(score, (i) => (i >= at ? i + 1 : i));
 
     let nextBeatId = maxBeatId() + 1;
     for (const track of score.tracks) {
@@ -2467,6 +2481,8 @@ export default function ScoreViewer({
         if (to) for (const d of mb.directions) to.addDirection(d);
       }
     }
+    // Los saltos de línea forzados siguen a su compás (los de compases borrados se van).
+    shiftLineBreaks(score, (i) => (del.has(i) ? null : i - sorted.filter((d) => d < i).length));
     for (const i of [...sorted].reverse()) {
       mbs.splice(i, 1);
       for (const track of score.tracks)
@@ -4076,6 +4092,16 @@ export default function ScoreViewer({
     const images = new Set(Array.from({ length: oldCount }, (_, i) => map(i)).filter((n): n is number => n != null));
     const fresh = api.score.tracks.map((t) => t.index).filter((i) => !images.has(i));
     const kept = [...selectedTracks].map(map).filter((n): n is number => n != null);
+    const multiRest = api.score.stylesheet.perTrackMultiBarRest;
+    if (multiRest) {
+      // El conjunto guarda índices viejos de pista: pasan a los nuevos.
+      const next = new Set<number>();
+      for (const i of multiRest) {
+        const n = map(i);
+        if (n != null) next.add(n);
+      }
+      api.score.stylesheet.perTrackMultiBarRest = next.size ? next : null;
+    }
     tracksVersionRef.current = Date.now();
     const json = alphaTab.model.JsonConverter.scoreToJson(api.score);
     renderKeeping(alphaTab.model.JsonConverter.jsonToScore(json), [...kept, ...fresh]);
