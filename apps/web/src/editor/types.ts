@@ -159,8 +159,10 @@ export interface EditorServices {
    * Cambió la LISTA de pistas (añadir, borrar, mover): reindexa todas las preferencias por
    * pista (colores, instrumentos, candados, visualizadores…) con `map(viejo) → nuevo | null`
    * y recarga la partitura. Llamar después de modificar `score.tracks` (sin `commit`).
+   * `copies` (índice nuevo → índice viejo): pistas nuevas que heredan sonido y descripción
+   * de otra (duplicar).
    */
-  tracksChanged(map: (oldIndex: number) => number | null): void;
+  tracksChanged(map: (oldIndex: number) => number | null, copies?: Record<number, number>): void;
   select(beat: Beat, string?: number): void;
   selectRange(from: Beat, to: Beat): void;
   clearSelection(): void;

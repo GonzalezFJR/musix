@@ -67,12 +67,17 @@ function focusTrack(svc: EditorServices, index: number, bar: number) {
  * recargar. Quien llama comprueba antes que se puede (si `mutate` devuelve null, no se
  * recarga nada).
  */
-function changeTracks(svc: EditorServices, mutate: () => TrackMap | null, focus?: number) {
+function changeTracks(
+  svc: EditorServices,
+  mutate: () => TrackMap | null,
+  focus?: number,
+  copies?: Record<number, number>,
+) {
   const bar = svc.selection().barIndex ?? 0;
   svc.snapshot();
   const map = mutate();
   if (!map) return false;
-  svc.tracksChanged(map);
+  svc.tracksChanged(map, copies);
   if (focus != null) focusTrack(svc, focus, bar);
   return true;
 }
@@ -153,7 +158,7 @@ export function duplicate(svc: EditorServices, index: number) {
   const score = svc.score();
   if (!score?.tracks[index]) return;
   const name = trackLabel(score.tracks[index]);
-  changeTracks(svc, () => duplicateTrack(score, index, svc.api()?.settings), index + 1);
+  changeTracks(svc, () => duplicateTrack(score, index, svc.api()?.settings), index + 1, { [index + 1]: index });
   svc.toast(`«${name}» duplicada`);
 }
 

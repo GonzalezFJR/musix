@@ -4047,7 +4047,7 @@ export default function ScoreViewer({
   }
   // La lista de pistas cambió (añadir/borrar/mover): reindexa lo guardado por pista y
   // recarga. Las prefs se escriben ya en localStorage porque scoreLoaded las relee.
-  function tracksChanged(map: (oldIndex: number) => number | null) {
+  function tracksChanged(map: (oldIndex: number) => number | null, copies: Record<number, number> = {}) {
     const api = apiRef.current;
     if (!api?.score) return;
     function remapRec<T>(rec: Record<number, T>): Record<number, T> {
@@ -4061,6 +4061,11 @@ export default function ScoreViewer({
     const colors = remapRec(trackColors);
     const instruments = remapRec(trackInstruments);
     const descriptions = remapRec(trackDescriptions);
+    // Las copias heredan sonido y descripción (el color, no: así se distinguen).
+    for (const [n, o] of Object.entries(copies)) {
+      if (trackInstruments[o] != null) instruments[Number(n)] = trackInstruments[o];
+      if (trackDescriptions[o] != null) descriptions[Number(n)] = trackDescriptions[o];
+    }
     const locked = lockedTracks.map(map).filter((n): n is number => n != null).sort((a, b) => a - b);
     const vis =
       visualizers?.map((v) => ({
