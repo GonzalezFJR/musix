@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
-import ScoreViewer from "../components/ScoreViewer";
+import ScoreViewer, { type SaveOptions, type ScoreViewerControl } from "../components/ScoreViewer";
 import VersionHistoryModal from "../components/VersionHistoryModal";
 import Icon from "../components/ui/Icon";
 import Toggle from "../components/ui/Toggle";
@@ -36,8 +36,18 @@ export default function EditorPage() {
   const [remote, setRemote] = useState<ScoreState | null>(null);
   const ignoredEtagRef = useRef<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  // Un guardado (automático o cancelado) chocó con una versión más reciente del
+  // servidor (409): no se pisa nada y el autoguardado queda en pausa hasta que el
+  // usuario elija en el aviso.
+  const [conflict, setConflict] = useState(false);
+  const [resolving, setResolving] = useState(false);
+  const viewerRef = useRef<ScoreViewerControl | null>(null);
+  // Proyecto abierto ahora (un guardado que termina tarde no debe tocar otro).
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
 
   async function load() {
+    setConflict(false);
     const p = await api.getProject(projectId);
     setProject(p);
     etagRef.current = p.etag;
@@ -63,8 +73,11 @@ export default function EditorPage() {
   // lo decide el usuario (podría tener cambios sin guardar).
   const checkRemote = useCallback(async () => {
     if (document.visibilityState !== "visible" || !projectId) return;
+    const before = etagRef.current;
     try {
       const state = await api.projectState(projectId);
+      // Si mientras tanto guardamos nosotros, la respuesta ya no vale (no es un cambio ajeno).
+      if (etagRef.current !== before) return;
       const changed = state.etag !== null && state.etag !== etagRef.current;
       setRemote(changed && state.etag !== ignoredEtagRef.current ? state : null);
     } catch {
@@ -87,20 +100,34 @@ export default function EditorPage() {
   async function reloadFromServer() {
     setRemote(null);
     setError(null);
+    setConflict(false);
     await load();
   }
 
-  async function handleSave(json: Record<string, unknown>) {
-    setError(null);
+  async function handleSave(json: Record<string, unknown>, opts?: SaveOptions) {
+    const pid = projectId;
+    if (!opts?.auto) setError(null);
     let saved;
     try {
-      saved = await api.updateProject(projectId, { score: json, expected_etag: etagRef.current });
+      saved = await api.updateProject(pid, {
+        score: json,
+        // `force`: el usuario eligió guardar su versión pese al cambio en el servidor.
+        expected_etag: opts?.force ? undefined : etagRef.current,
+      });
     } catch (err) {
       if (!(err instanceof ApiError) || err.status !== 409) {
-        setError("No se pudo guardar. Comprueba la conexión y vuelve a intentarlo.");
+        // El guardado automático muestra su estado junto al botón y reintenta solo.
+        if (!opts?.auto) setError("No se pudo guardar. Comprueba la conexión y vuelve a intentarlo.");
         throw err;
       }
-      // La partitura cambió en el servidor desde que se abrió aquí.
+      if (projectIdRef.current !== pid) throw err;
+      // La partitura cambió en el servidor desde que se abrió aquí. El guardado
+      // automático nunca pisa ni pregunta: avisa y espera a que el usuario elija.
+      if (opts?.auto) {
+        setConflict(true);
+        void checkRemote();
+        throw err;
+      }
       const overwrite = window.confirm(
         "Esta partitura se ha modificado en otro sitio (otra pestaña, un asistente conectado o la API) " +
           "desde que la abriste.\n\n" +
@@ -108,15 +135,29 @@ export default function EditorPage() {
           "Cancelar: no guardar todavía.",
       );
       if (!overwrite) {
-        setError("No se ha guardado: hay una versión más reciente en el servidor.");
+        setConflict(true);
         void checkRemote();
         throw err;
       }
-      saved = await api.updateProject(projectId, { score: json });
+      saved = await api.updateProject(pid, { score: json });
     }
+    if (projectIdRef.current !== pid) return;
     etagRef.current = saved.etag;
     setRemote(null);
+    setConflict(false);
+    setError(null);
     setProject((p) => (p ? { ...p, ...saved } : p));
+  }
+
+  // «Guardar mi versión» desde el aviso de conflicto: sobrescribe la del servidor
+  // (que queda en el historial de versiones).
+  async function saveMine() {
+    setResolving(true);
+    try {
+      await viewerRef.current?.save({ force: true });
+    } finally {
+      setResolving(false);
+    }
   }
 
   async function handleUpdateMeta(data: { title?: string; description?: string }) {
@@ -154,7 +195,44 @@ export default function EditorPage() {
         </div>
       </header>
 
-      {remote && (
+      {conflict && (
+        <div
+          role="alert"
+          data-testid="save-conflict"
+          className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-amber-700/40 bg-amber-900/30 px-5 py-2 text-sm text-amber-200"
+        >
+          <span>
+            No se ha guardado: esta partitura se ha cambiado fuera de este editor
+            {remote ? `, desde ${remoteWho(remote)}${remote.last_label ? ` (${remote.last_label})` : ""}` : ""}. El
+            guardado automático está en pausa hasta que elijas. Si guardas tu versión, la otra queda en el historial
+            de versiones; si recargas, se perderán tus cambios sin guardar.
+          </span>
+          <span className="ml-auto flex gap-2">
+            <button
+              className="rounded-md bg-amber-500/90 px-3 py-1 font-medium text-ink-900 hover:bg-amber-400 disabled:opacity-50"
+              disabled={resolving}
+              onClick={() => void saveMine()}
+            >
+              Guardar mi versión
+            </button>
+            <button
+              className="rounded-md px-3 py-1 text-amber-200 hover:bg-amber-900/50"
+              disabled={resolving}
+              onClick={() => void reloadFromServer()}
+            >
+              Recargar la del servidor
+            </button>
+            <button
+              className="rounded-md px-3 py-1 text-amber-200 hover:bg-amber-900/50"
+              onClick={() => setHistoryOpen(true)}
+            >
+              Ver historial
+            </button>
+          </span>
+        </div>
+      )}
+
+      {remote && !conflict && (
         <div
           role="status"
           className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-amber-700/40 bg-amber-900/30 px-5 py-2 text-sm text-amber-200"
@@ -197,6 +275,10 @@ export default function EditorPage() {
 
       <div className="min-h-0 flex-1">
         <ScoreViewer
+          key={projectId}
+          controlRef={viewerRef}
+          autosave
+          flushOnUnmount
           source={source}
           scoreData={scoreData}
           title={project?.title ?? "partitura"}

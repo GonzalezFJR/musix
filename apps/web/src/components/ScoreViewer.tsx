@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { useAuth } from "../auth/AuthContext";
 import { useShortcuts } from "../hooks/useShortcuts";
 import { useTheme, type Theme } from "../theme/ThemeContext";
-import { api, type SfzInstrument } from "../lib/api";
+import { api, ApiError, type SfzInstrument } from "../lib/api";
 import {
   chordDisplay,
   customChordId,
@@ -26,7 +26,7 @@ import {
   type ModeKey,
   type ScaleAssignment,
 } from "../lib/scales";
-import { MetronomeEngine, type MetronomeConfig } from "../lib/metronome";
+import { MetronomeEngine, type MetronomeBar, type MetronomeConfig } from "../lib/metronome";
 import { diatonicStepFromMidi, midiFromDiatonicStep, midiToName } from "../lib/pitch";
 import Icon from "./ui/Icon";
 import MusicGlyph, { type GlyphName } from "./ui/MusicGlyph";
@@ -137,7 +137,7 @@ interface Selection {
   repeatStart: boolean;
   repeatEnd: boolean;
   endings: number; // bitmask de vueltas
-  direction: number | null;
+  directions: number[]; // marcas de salto del compás (puede haber varias)
   track: number; // pista del beat seleccionado
   text: string; // frase/anotación de texto del beat
   lyric: string; // letra del beat (beat.lyrics[0], nativo de AlphaTab)
@@ -169,12 +169,13 @@ const KEYS: { label: string; value: number }[] = [
   { label: "2♯", value: 2 }, { label: "3♯", value: 3 }, { label: "4♯", value: 4 },
   { label: "5♯", value: 5 }, { label: "6♯", value: 6 }, { label: "7♯", value: 7 },
 ];
-// Marcas de repetición/salto (Direction). Una por compás (simplificación del MVP).
-const DIRECTIONS: { label: string; value: alphaTab.model.Direction | null }[] = [
-  { label: "— sin marca —", value: null },
-  { label: "Segno", value: alphaTab.model.Direction.TargetSegno },
-  { label: "Coda", value: alphaTab.model.Direction.TargetCoda },
-  { label: "Fine", value: alphaTab.model.Direction.TargetFine },
+// Marcas de repetición/salto (Direction). Un compás puede llevar varias (p. ej.
+// "Fine" y "D.C. al Fine", o un Segno y una Coda); el modelo las guarda en un Set.
+const DIRECTIONS: { label: string; value: alphaTab.model.Direction; desc?: string }[] = [
+  { label: "Segno", value: alphaTab.model.Direction.TargetSegno, desc: "Destino de los D.S." },
+  { label: "Coda", value: alphaTab.model.Direction.TargetCoda, desc: "Destino del To Coda" },
+  { label: "Fine", value: alphaTab.model.Direction.TargetFine, desc: "Fin tras un D.C./D.S. al Fine" },
+  { label: "To Coda", value: alphaTab.model.Direction.JumpDaCoda, desc: "Salta a la Coda (tras un D.C./D.S. al Coda)" },
   { label: "Da Capo", value: alphaTab.model.Direction.JumpDaCapo },
   { label: "D.C. al Fine", value: alphaTab.model.Direction.JumpDaCapoAlFine },
   { label: "D.C. al Coda", value: alphaTab.model.Direction.JumpDaCapoAlCoda },
@@ -182,12 +183,44 @@ const DIRECTIONS: { label: string; value: alphaTab.model.Direction | null }[] = 
   { label: "D.S. al Fine", value: alphaTab.model.Direction.JumpDalSegnoAlFine },
   { label: "D.S. al Coda", value: alphaTab.model.Direction.JumpDalSegnoAlCoda },
 ];
+// Cómo se pide un guardado: `auto` = guardado automático (no debe abrir diálogos);
+// `force` = guardar aunque la versión del servidor haya cambiado (lo elige el usuario).
+export interface SaveOptions {
+  auto: boolean;
+  force: boolean;
+}
+// Control imperativo del visor para la página que lo aloja.
+export interface ScoreViewerControl {
+  save: (opts?: { force?: boolean }) => Promise<void>;
+}
+type SaveIssue = "error" | "conflict" | null;
+
+// Espera sin cambios antes del guardado automático, y tope del reintento con espera creciente.
+const AUTOSAVE_MS = 3000;
+const AUTOSAVE_RETRY_MAX_MS = 60_000;
+const AUTOSAVE_PREF_KEY = "musix_autosave";
+// Error que la página devuelve cuando la versión del servidor cambió (409) y no se
+// ha sobrescrito: el guardado automático se pausa hasta que el usuario elija.
+function isConflict(err: unknown) {
+  return err instanceof ApiError && err.status === 409;
+}
+// Fallos transitorios (sin red, 5xx, 429): se reintenta solo, con espera creciente.
+function isRetryable(err: unknown) {
+  if (!(err instanceof ApiError)) return true; // fetch sin red → TypeError
+  return err.status >= 500 || err.status === 429 || err.status === 408;
+}
+
 interface Props {
   source: ArrayBuffer | null;
   scoreData?: Record<string, unknown> | null;
   title?: string;
   projectId?: string;
-  onSave?: (scoreJson: Record<string, unknown>) => Promise<void> | void;
+  onSave?: (scoreJson: Record<string, unknown>, opts: SaveOptions) => Promise<void> | void;
+  // Guardado automático tras AUTOSAVE_MS sin cambios (el usuario puede apagarlo).
+  autosave?: boolean;
+  // Al desmontar el visor con cambios pendientes, lanza un último guardado.
+  flushOnUnmount?: boolean;
+  controlRef?: React.MutableRefObject<ScoreViewerControl | null>;
   editMode: boolean;
   onEditModeChange: (v: boolean) => void;
   projectTitle?: string;
@@ -241,6 +274,78 @@ const MAX_FRET = 24;
 const clampSpeed = (v: number) => Math.min(SPEED_MAX, Math.max(SPEED_MIN, Math.round(v * 100) / 100));
 const clampFret = (v: number) => Math.min(MAX_FRET, Math.max(0, v));
 
+// Compases en el orden en que SUENAN (con repeticiones, vueltas y saltos), con su
+// tick de inicio/fin real: es la tabla de ticks que AlphaTab genera con el MIDI.
+function playbackBars(api: alphaTab.AlphaTabApi | null): alphaTab.midi.MasterBarTickLookup[] {
+  return api?.tickCache?.masterBars ?? [];
+}
+// Línea de tiempo para el metrónomo: métrica y cambios de tempo de cada compás sonado.
+function metronomeTimeline(api: alphaTab.AlphaTabApi): MetronomeBar[] {
+  return playbackBars(api).map((m) => ({
+    start: m.start,
+    end: m.end,
+    numerator: m.masterBar.timeSignatureNumerator,
+    denominator: m.masterBar.timeSignatureDenominator,
+    tempos: m.tempoChanges.map((t) => ({ tick: t.tick, bpm: t.tempo })),
+    anacrusis: m.masterBar.isAnacrusis,
+  }));
+}
+
+// ── Compases incompletos / con exceso ────────────────────────────
+const WHOLE_TICKS = 3840; // redonda (960 por negra)
+// Figuras para expresar una diferencia de duración (de mayor a menor).
+const FIGURES: { ticks: number; one: string; many: string }[] = [
+  { ticks: 3840, one: "redonda", many: "redondas" },
+  { ticks: 1920, one: "blanca", many: "blancas" },
+  { ticks: 960, one: "negra", many: "negras" },
+  { ticks: 480, one: "corchea", many: "corcheas" },
+  { ticks: 240, one: "semicorchea", many: "semicorcheas" },
+  { ticks: 120, one: "fusa", many: "fusas" },
+  { ticks: 60, one: "semifusa", many: "semifusas" },
+];
+const fmtNum = (v: number) => v.toLocaleString("es-ES", { maximumFractionDigits: 2 });
+// Diferencia en la figura más grande que la mide exacta («2 corcheas»); si no hay
+// ninguna (tresillos…), en pulsos de la métrica.
+function describeTicks(ticks: number, beatTicks: number, beatName: string): string {
+  const fig = FIGURES.find((f) => ticks % f.ticks === 0);
+  if (fig) {
+    const n = ticks / fig.ticks;
+    return `${n} ${n === 1 ? fig.one : fig.many}`;
+  }
+  const beats = ticks / beatTicks;
+  return `${fmtNum(beats)} ${beats === 1 ? beatName : `${beatName}s`}`;
+}
+// ¿La voz tiene algo escrito? Las voces "vacías" (relleno de los ficheros GP: beats
+// marcados como vacíos y sin notas) no cuentan para los avisos de duración. No basta
+// con voice.isEmpty: el editor puede añadir notas a un beat marcado como vacío.
+function voiceHasContent(voice: alphaTab.model.Voice): boolean {
+  return voice.beats.some((b) => !b.isEmpty || b.notes.length > 0);
+}
+// Duración escrita de una voz (sin notas de adorno) frente a la que pide su métrica.
+function voiceFill(bar: alphaTab.model.Bar, voiceIdx: number): { content: number; capacity: number } {
+  const capacity = bar.masterBar?.calculateDuration(false) ?? 0;
+  const beats = bar.voices?.[voiceIdx]?.beats ?? [];
+  let content = 0;
+  for (const b of beats) {
+    // Silencio de compás completo: llena el compás sea cual sea la métrica.
+    if (b.isFullBarRest) return { content: capacity, capacity };
+    content += b.displayDuration || 0;
+  }
+  return { content, capacity };
+}
+// Texto del aviso para una voz cuyo contenido no cuadra con la métrica.
+function fillMessage(bar: alphaTab.model.Bar, content: number, capacity: number): string {
+  const den = bar.masterBar.timeSignatureDenominator;
+  const beatTicks = WHOLE_TICKS / Math.max(1, den);
+  const beatName = "pulso";
+  const of = `${fmtNum(content / beatTicks)} de ${fmtNum(capacity / beatTicks)} pulsos`;
+  const diff = describeTicks(Math.abs(capacity - content), beatTicks, beatName);
+  const plural = !/^1 /.test(diff);
+  return content < capacity
+    ? `Compás incompleto: ${of} · ${plural ? "faltan" : "falta"} ${diff}`
+    : `Compás con exceso: ${of} · ${plural ? "sobran" : "sobra"} ${diff}`;
+}
+
 export default function ScoreViewer({
   source,
   scoreData,
@@ -254,6 +359,9 @@ export default function ScoreViewer({
   onUpdateMeta,
   onScoreLoadedChange,
   onDirtyChange,
+  autosave = false,
+  flushOnUnmount = false,
+  controlRef,
 }: Props) {
   const { theme } = useTheme();
   const { user } = useAuth();
@@ -267,7 +375,6 @@ export default function ScoreViewer({
   const viewportRef = useRef<HTMLDivElement>(null);
   const apiRef = useRef<alphaTab.AlphaTabApi | null>(null);
   const metroRef = useRef<MetronomeEngine | null>(null);
-  const barBoundsRef = useRef<number[]>([]);
 
   const [tracks, setTracks] = useState<TrackInfo[]>([]);
   const [selectedTracks, setSelectedTracks] = useState<Set<number>>(new Set()); // visibles en la partitura
@@ -345,6 +452,28 @@ export default function ScoreViewer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dirty]);
   const [savedAt, setSavedAt] = useState<string | null>(null);
+  // ── Guardado (manual y automático) ──
+  // revRef sube con cada cambio; savedRevRef es la revisión que está en el servidor.
+  const revRef = useRef(0);
+  const savedRevRef = useRef(0);
+  const inFlightRef = useRef<Promise<void> | null>(null); // guardado en vuelo (nunca dos a la vez)
+  // Guardado pedido mientras otro estaba en vuelo: se hace al terminar ese.
+  const pendingSaveRef = useRef<"auto" | "manual" | "force" | null>(null);
+  const autoTimerRef = useRef<number | undefined>(undefined);
+  const retryRef = useRef(0); // reintentos seguidos tras fallos transitorios
+  const conflictRef = useRef(false); // 409 sin resolver: autoguardado en pausa
+  const [saveIssue, setSaveIssue] = useState<SaveIssue>(null);
+  const [autosaveOn, setAutosaveOn] = useState(() => {
+    try {
+      return localStorage.getItem(AUTOSAVE_PREF_KEY) !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const autosaveOnRef = useRef(autosave && autosaveOn);
+  autosaveOnRef.current = autosave && autosaveOn;
+  const onSaveRef = useRef(onSave);
+  onSaveRef.current = onSave;
 
   // Edición
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -378,6 +507,7 @@ export default function ScoreViewer({
   const cursorRef = useRef<{ beat: Beat | null; string: number }>({ beat: null, string: 3 });
   const fretBufRef = useRef<{ value: number; t: number }>({ value: 0, t: 0 });
   const midiDirtyRef = useRef(false); // audio pendiente de regenerar (al pulsar play)
+  const lastTickRef = useRef(0); // última posición notificada por el reproductor
   const scrollSaveRef = useRef<{ top: number; left: number } | null>(null);
 
   // Cursor visual sobre la partitura (coordenadas de boundsLookup).
@@ -390,9 +520,10 @@ export default function ScoreViewer({
   } | null>(null);
   // Paso diatónico del caret en posiciones vacías (línea/espacio donde irá la nota).
   const caretStepRef = useRef<number | null>(null);
-  // Cajas rojas sobre compases incompletos (ayuda de edición).
-  const [incompleteBoxes, setIncompleteBoxes] = useState<
-    { x: number; y: number; w: number; h: number }[]
+  // Cajas sobre compases cuya duración no cuadra con la métrica (ayuda de edición):
+  // incompletos (ámbar) o con exceso (rojo), con el detalle por pista/voz.
+  const [fillBoxes, setFillBoxes] = useState<
+    { x: number; y: number; w: number; h: number; over: boolean; text: string }[]
   >([]);
   // Cajas de resalte sobre los beats de la selección múltiple.
   const [multiBoxes, setMultiBoxes] = useState<{ x: number; y: number; w: number; h: number }[]>([]);
@@ -582,17 +713,14 @@ export default function ScoreViewer({
       setPlayedBeat(null);
       cursorRef.current = { beat: null, string: 3 };
 
-      const bounds: number[] = [0];
-      let acc = 0;
-      for (const mb of score.masterBars) {
-        acc += mb.calculateDuration();
-        bounds.push(acc);
-      }
-      barBoundsRef.current = bounds;
-      metro.tempo = score.tempo || 120;
-      metro.numerator = score.masterBars[0]?.timeSignatureNumerator || 4;
-
       if (freshLoadRef.current) {
+        // Partitura recién abierta (o recargada del servidor): nada pendiente de guardar.
+        window.clearTimeout(autoTimerRef.current);
+        revRef.current = 0;
+        savedRevRef.current = 0;
+        retryRef.current = 0;
+        conflictRef.current = false;
+        setSaveIssue(null);
         setDirty(false);
         undoRef.current = [];
         redoRef.current = [];
@@ -601,6 +729,13 @@ export default function ScoreViewer({
       }
     });
 
+    // Cada vez que AlphaTab genera el MIDI (al cargar, al reproducir tras editar…) la
+    // tabla de ticks trae la línea de tiempo real: el metrónomo la sigue.
+    api.midiLoad.on(() => metro.setTimeline(metronomeTimeline(api)));
+    api.playerPositionChanged.on((e) => {
+      lastTickRef.current = e.currentTick;
+      metro.sync(e.currentTick, e.isSeek);
+    });
     api.playerReady.on(() => {
       setReady(true);
       api.masterVolume = masterVolRef.current;
@@ -612,8 +747,22 @@ export default function ScoreViewer({
     api.playerStateChanged.on((e) => {
       const isPlaying = e.state === alphaTab.synth.PlayerState.Playing;
       setPlaying(isPlaying);
-      if (isPlaying && metroOnRef.current) startMetro();
-      else metroRef.current?.stop();
+      if (isPlaying && metroOnRef.current) metro.start(api.tickPosition);
+      else metro.stop();
+      // Al pausar, AlphaTab lleva la posición al inicio del beat actual, pero en la
+      // PRIMERA vez que suena (getBeatStart): pausar en la 2ª vuelta de una
+      // repetición devolvía el cursor a la 1ª. Se corrige a la vuelta en curso.
+      if (e.state === alphaTab.synth.PlayerState.Paused && !e.stopped) {
+        const bars = playbackBars(api);
+        const at = (t: number) => bars.find((b) => t >= b.start && t < b.end);
+        const here = at(lastTickRef.current);
+        const snapped = api.tickPosition;
+        const snapOcc = at(snapped);
+        if (here && snapOcc && snapOcc !== here) {
+          api.tickPosition =
+            snapOcc.masterBar === here.masterBar ? here.start + (snapped - snapOcc.start) : lastTickRef.current;
+        }
+      }
     });
     // Beat actualmente sonando → resaltado en la vista de letra (verso + pulso/acorde).
     api.playedBeatChanged.on((beat) => setPlayedBeat(beat));
@@ -648,7 +797,7 @@ export default function ScoreViewer({
     window.addEventListener("mouseup", onUp);
     api.postRenderFinished.on(() => {
       updateCursorOverlay();
-      updateIncompleteOverlay();
+      updateFillOverlay();
       updateMultiBoxes();
       setPostRenderTick((n) => n + 1);
       // Restaura el scroll tras un re-render por edición y lo "fija" durante unos
@@ -663,6 +812,29 @@ export default function ScoreViewer({
 
     const container = containerRef.current;
     return () => {
+      // Al salir del editor (navegación interna, sin beforeunload) con cambios aún sin
+      // guardar: último guardado en segundo plano, si el autoguardado está activo.
+      if (
+        flushOnUnmount &&
+        autosaveOnRef.current &&
+        !conflictRef.current &&
+        revRef.current !== savedRevRef.current &&
+        api.score &&
+        onSaveRef.current
+      ) {
+        try {
+          const json = JSON.parse(alphaTab.model.JsonConverter.scoreToJson(api.score));
+          const save = onSaveRef.current;
+          // Si hay un guardado en vuelo, después de él (con el ETag que deje).
+          void (inFlightRef.current ?? Promise.resolve())
+            .catch(() => {})
+            .then(() => save(json, { auto: true, force: false }))
+            .catch(() => {});
+        } catch (err) {
+          console.warn("[guardar] al salir", err);
+        }
+      }
+      window.clearTimeout(autoTimerRef.current);
       container?.removeEventListener("mousedown", onDown, true);
       window.removeEventListener("mouseup", onUp);
       metro.dispose();
@@ -740,24 +912,63 @@ export default function ScoreViewer({
   }, [speed]);
 
   function startMetro() {
-    metroRef.current?.start();
+    metroRef.current?.start(apiRef.current?.tickPosition);
   }
 
   // ── Reproducción / navegación ──────────────────────────────────
+  // El audio (MIDI + tabla de ticks) se regenera de forma diferida, no en cada
+  // edición, para no sacudir el reproductor; se pone al día justo antes de
+  // reproducir o de mover la posición. Regenerarlo devuelve el reproductor al
+  // inicio, así que se conserva la posición: el mismo compás (y la misma vuelta,
+  // si se repite) con el mismo desfase dentro de él.
+  function ensureMidiFresh() {
+    const api = apiRef.current;
+    if (!api?.score || !midiDirtyRef.current) return;
+    // Sonando, se sigue con el MIDI que suena (regenerarlo pararía la reproducción).
+    if (api.playerState === alphaTab.synth.PlayerState.Playing) return;
+    const old = playbackBars(api);
+    const tick = api.tickPosition;
+    let pos: { mb: alphaTab.model.MasterBar; index: number; occurrence: number; offset: number } | null = null;
+    for (let i = 0; i < old.length; i++) {
+      if (tick >= old[i].start && tick < old[i].end) {
+        const mb = old[i].masterBar;
+        const occurrence = old.slice(0, i).filter((o) => o.masterBar === mb).length;
+        pos = { mb, index: mb.index, occurrence, offset: tick - old[i].start };
+        break;
+      }
+    }
+    try {
+      api.loadMidiForScore();
+    } catch (err) {
+      console.error("[edit] loadMidiForScore", err);
+    }
+    midiDirtyRef.current = false;
+    if (!pos) return;
+    const fresh = playbackBars(api);
+    // Mismo objeto de compás (sobrevive a insertar/borrar compases); si no, por índice.
+    let same = fresh.filter((o) => o.masterBar === pos!.mb);
+    if (!same.length) same = fresh.filter((o) => o.masterBar.index === Math.min(pos!.index, api.score!.masterBars.length - 1));
+    const target = same[Math.min(pos.occurrence, same.length - 1)];
+    if (target) api.tickPosition = target.start + Math.min(pos.offset, Math.max(0, target.end - target.start - 1));
+  }
+  function seekTo(tick: number) {
+    const api = apiRef.current;
+    if (api) api.tickPosition = Math.max(0, tick);
+  }
+  // Primera vez que suena el compás `index` (clic en el cronograma).
+  function seekToBar(index: number) {
+    const api = apiRef.current;
+    if (!api?.score) return;
+    ensureMidiFresh();
+    const first = playbackBars(api).find((o) => o.masterBar.index === index);
+    seekTo(first?.start ?? api.score.masterBars[index]?.start ?? 0);
+  }
   const playPause = useCallback(() => {
     const api = apiRef.current;
     if (!api) return;
-    // El audio se regenera de forma diferida (no en cada edición) para no
-    // sacudir el reproductor; lo ponemos al día justo antes de reproducir.
-    if (midiDirtyRef.current) {
-      try {
-        api.loadMidiForScore();
-      } catch (err) {
-        console.error("[edit] loadMidiForScore", err);
-      }
-      midiDirtyRef.current = false;
-    }
+    ensureMidiFresh();
     api.playPause();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   function changeSpeed(value: number) {
     const v = clampSpeed(value);
@@ -788,17 +999,21 @@ export default function ScoreViewer({
     api.updateSettings();
     api.render();
   }
+  // ←/→: compás anterior/siguiente SEGÚN SUENA (con repeticiones y saltos), a
+  // partir de la posición actual del reproductor.
   function seekBars(dir: 1 | -1) {
     const api = apiRef.current;
-    const bounds = barBoundsRef.current;
-    if (!api || bounds.length === 0) return;
+    if (!api) return;
+    ensureMidiFresh();
+    const bars = playbackBars(api);
+    if (!bars.length) return;
     const cur = api.tickPosition;
     if (dir > 0) {
-      const next = bounds.find((b) => b > cur + 1);
-      if (next != null) api.tickPosition = next;
+      const next = bars.find((b) => b.start > cur + 1);
+      if (next) seekTo(next.start);
     } else {
-      const prevs = bounds.filter((b) => b < cur - 1);
-      api.tickPosition = prevs.length ? prevs[prevs.length - 1] : 0;
+      const prevs = bars.filter((b) => b.start < cur - 1);
+      seekTo(prevs.length ? prevs[prevs.length - 1].start : 0);
     }
   }
 
@@ -826,7 +1041,7 @@ export default function ScoreViewer({
     } catch (err) {
       console.error("[edit] loadSnapshot", err);
     }
-    setDirty(true);
+    markDirty();
   }
   function undo() {
     const cur = currentJson();
@@ -960,7 +1175,7 @@ export default function ScoreViewer({
       repeatStart: !!mb?.isRepeatStart,
       repeatEnd: !!mb?.isRepeatEnd,
       endings: mb?.alternateEndings ?? 0,
-      direction: mb?.directions ? ((Array.from(mb.directions as Set<number>)[0] ?? null) as number | null) : null,
+      directions: mb?.directions ? Array.from(mb.directions as Set<number>) : [],
       track: bar?.staff?.track?.index ?? -1,
       text: beat.text ?? "",
       lyric: beat.lyrics?.[0] ?? "",
@@ -970,28 +1185,57 @@ export default function ScoreViewer({
     });
     updateCursorOverlay();
   }
-  // Marca en rojo los compases que no completan sus pulsos (sobre la pista renderizada).
-  function updateIncompleteOverlay() {
+  // Marca los compases cuya duración no cuadra con la métrica, en todas las pistas
+  // visibles, sus pentagramas y sus voces con contenido (las voces vacías no
+  // cuentan). La anacrusa puede ser incompleta. Se recalcula tras cada render: las
+  // posiciones de todos los compases existen al maquetar, aunque se pinten después
+  // (render perezoso), así que también se marcan los que aún no se ven.
+  function updateFillOverlay() {
     const api = apiRef.current;
     const bl = (api as any)?.renderer?.boundsLookup;
-    const track = api?.tracks?.[0];
-    const staff = track?.staves?.[0];
-    if (!api || !bl || !staff) {
-      setIncompleteBoxes([]);
+    if (!api || !bl || !api.tracks?.length) {
+      setFillBoxes((b) => (b.length ? [] : b));
       return;
     }
-    const boxes: { x: number; y: number; w: number; h: number }[] = [];
-    for (const bar of staff.bars) {
-      const fb = bar.voices?.[0]?.beats?.[0];
-      if (!fb) continue;
-      const bb = bl.findBeat(fb);
-      if (!bb) continue; // no renderizado (lazy)
-      if (!isBarComplete(bar, 0)) {
-        const vb = bb.barBounds.visualBounds;
-        boxes.push({ x: vb.x, y: vb.y, w: vb.w, h: vb.h });
+    const multiTrack = api.tracks.length > 1;
+    const boxes: { x: number; y: number; w: number; h: number; over: boolean; text: string }[] = [];
+    for (const track of api.tracks) {
+      for (const staff of track.staves) {
+        for (const bar of staff.bars) {
+          const issues: { over: boolean; text: string }[] = [];
+          bar.voices.forEach((voice, vi) => {
+            // Voces vacías (también la 1ª en compases vacíos de Guitar Pro): no cuentan.
+            if (!voiceHasContent(voice)) return;
+            const { content, capacity } = voiceFill(bar, vi);
+            if (capacity <= 0 || content === capacity) return;
+            if (content < capacity && bar.masterBar.isAnacrusis) return;
+            const where = [
+              multiTrack ? track.name || `Pista ${track.index + 1}` : "",
+              track.staves.length > 1 ? `pentagrama ${staff.index + 1}` : "",
+              vi > 0 || bar.voices.filter(voiceHasContent).length > 1 ? `voz ${vi + 1}` : "",
+            ]
+              .filter(Boolean)
+              .join(", ");
+            const msg = fillMessage(bar, content, capacity);
+            issues.push({ over: content > capacity, text: where ? `${msg} (${where})` : msg });
+          });
+          if (!issues.length) continue;
+          const fb = bar.voices[0]?.beats[0];
+          const bb = fb ? bl.findBeat(fb) : null;
+          if (!bb) continue; // sin posición (aún sin maquetar)
+          const vb = bb.barBounds.visualBounds;
+          boxes.push({
+            x: vb.x,
+            y: vb.y,
+            w: vb.w,
+            h: vb.h,
+            over: issues.some((i) => i.over),
+            text: issues.map((i) => i.text).join("\n"),
+          });
+        }
       }
     }
-    setIncompleteBoxes(boxes);
+    setFillBoxes(boxes);
   }
   // Dibuja el cursor: caja sobre el beat + caret/nota o cabeza fantasma de colocación.
   function updateCursorOverlay() {
@@ -1083,6 +1327,10 @@ export default function ScoreViewer({
     const beat = changedBeat ?? cursorRef.current.beat;
     const barIdx = (beat as any)?.voice?.bar?.masterBar?.index;
     try {
+      // Los grupos de repetición (inicio/fin, vueltas) que usa la reproducción no se
+      // recalculan solos al editar: sin esto, una repetición añadida no sonaba hasta
+      // recargar. Es barato (un recorrido por los compases).
+      api.score.rebuildRepeatGroups();
       api.score.finish(api.settings);
       if (!opts?.full && typeof barIdx === "number" && barIdx >= 0) {
         api.render({ firstChangedMasterBar: barIdx, reuseViewport: true });
@@ -1093,7 +1341,7 @@ export default function ScoreViewer({
     } catch (err) {
       console.error("[edit] refresh", err);
     }
-    setDirty(true);
+    markDirty();
   }
   function setFret(value: number) {
     const { beat, string } = cursorRef.current;
@@ -1329,7 +1577,7 @@ export default function ScoreViewer({
       mb.previousMasterBar = i > 0 ? mbs[i - 1] : null;
       mb.nextMasterBar = i < mbs.length - 1 ? mbs[i + 1] : null;
     });
-    (score as any).rebuildRepeatGroups?.();
+    score.rebuildRepeatGroups();
     for (const track of score.tracks) {
       for (const staff of track.staves) {
         staff.bars.forEach((bar, i) => {
@@ -1442,9 +1690,8 @@ export default function ScoreViewer({
   }
   // ¿El compás (voz) tiene ya los pulsos necesarios para su métrica?
   function isBarComplete(bar: any, voiceIdx: number): boolean {
-    const capacity = bar?.masterBar?.calculateDuration(false) ?? 0;
-    const beats: Beat[] = bar?.voices?.[voiceIdx]?.beats ?? [];
-    const content = beats.reduce((s, b) => s + (b.playbackDuration || 0), 0);
+    if (!bar?.voices?.[voiceIdx]) return false;
+    const { content, capacity } = voiceFill(bar, voiceIdx);
     return capacity > 0 && content >= capacity;
   }
   // Inserta una posición de silencio (con la figura activa) después de `beat`.
@@ -1640,6 +1887,7 @@ export default function ScoreViewer({
     if (!mb) return;
     snapshot();
     mb.isRepeatStart = !mb.isRepeatStart;
+    updateSelection();
     refresh(cursorRef.current.beat, { full: true });
   }
   function toggleRepeatEnd() {
@@ -1647,6 +1895,7 @@ export default function ScoreViewer({
     if (!mb) return;
     snapshot();
     mb.repeatCount = mb.repeatCount > 0 ? 0 : 2; // 0 = sin fin; 2 = repetir una vez
+    updateSelection();
     refresh(cursorRef.current.beat, { full: true });
   }
   function toggleEnding(bit: number) {
@@ -1654,17 +1903,25 @@ export default function ScoreViewer({
     if (!mb) return;
     snapshot();
     mb.alternateEndings = (mb.alternateEndings ?? 0) ^ (1 << bit);
+    updateSelection();
     refresh(cursorRef.current.beat, { full: true });
   }
-  function setDirection(value: number | null) {
-    const mb = (cursorRef.current.beat as any)?.voice?.bar?.masterBar;
+  // Pone o quita una marca de salto del compás (puede haber varias a la vez);
+  // `null` las quita todas.
+  function toggleDirection(value: alphaTab.model.Direction | null) {
+    const mb = (cursorRef.current.beat as any)?.voice?.bar?.masterBar as alphaTab.model.MasterBar | undefined;
     if (!mb) return;
+    if (value == null && !mb.directions?.size) return;
     snapshot();
     if (value == null) {
       mb.directions = null;
+    } else if (mb.directions?.has(value)) {
+      mb.directions.delete(value);
+      if (!mb.directions.size) mb.directions = null;
     } else {
-      mb.directions = new Set([value as alphaTab.model.Direction]);
+      mb.addDirection(value);
     }
+    updateSelection();
     refresh(cursorRef.current.beat, { full: true });
   }
 
@@ -1723,7 +1980,11 @@ export default function ScoreViewer({
   function pickBeatFromLyrics(beat: Beat) {
     selectBeat(beat);
     const api = apiRef.current;
-    if (api && !playing) api.tickPosition = beat.absolutePlaybackStart;
+    if (api && !playing) {
+      ensureMidiFresh();
+      const start = api.tickCache?.getBeatStart(beat);
+      seekTo(start || beat.absolutePlaybackStart);
+    }
   }
   // Asigna (o quita) un acorde al beat. El acorde se guarda en staff.chords con su
   // id codificado; el nombre mostrado se calcula según la notación actual.
@@ -1768,7 +2029,7 @@ export default function ScoreViewer({
           }
         }
       refresh(cursorRef.current.beat, { full: true });
-      setDirty(true);
+      markDirty();
     }
   }
 
@@ -1934,6 +2195,7 @@ export default function ScoreViewer({
     onDot: () => editMode && cycleDots(),
     onUndo: undo,
     onRedo: redo,
+    onSave: onSave && hasScore ? handleSave : undefined,
     onEditLyric: () => {
       if (!editMode || !cursorRef.current.beat) return;
       setLyricDraft(cursorRef.current.beat.lyrics?.[0] ?? "");
@@ -1970,7 +2232,7 @@ export default function ScoreViewer({
     if (!track) return;
     track.name = name;
     setTracks((ts) => ts.map((t) => (t.index === index ? { ...t, name } : t)));
-    setDirty(true);
+    markDirty();
   }
   // Qué se dibuja en cada staff de la pista (partitura, tablatura, slash, numerada).
   type StaffFlag = "showStandardNotation" | "showTablature" | "showSlash" | "showNumbered";
@@ -1983,7 +2245,7 @@ export default function ScoreViewer({
     if (!track) return;
     for (const s of track.staves) s[flag] = value;
     setStaffRev((r) => r + 1);
-    setDirty(true);
+    markDirty();
     apiRef.current?.render();
   }
   const trackIsStringed = (index: number) =>
@@ -1996,7 +2258,7 @@ export default function ScoreViewer({
     if (!track) return;
     for (const s of track.staves) s[key] = value;
     setStaffRev((r) => r + 1);
-    setDirty(true);
+    markDirty();
     apiRef.current?.render();
   }
   function toggleMute(index: number) {
@@ -2058,7 +2320,7 @@ export default function ScoreViewer({
       for (const s of track.staves) s.transpositionPitch += semitones;
     }
     setStaffRev((r) => r + 1);
-    setDirty(true);
+    markDirty();
     midiDirtyRef.current = true;
     api.render();
   }
@@ -2086,11 +2348,11 @@ export default function ScoreViewer({
   function assignScaleToScope() {
     const { start, end } = effectiveScope();
     setScaleAssignments((prev) => setScaleRange(prev, start, end, scalePicker.tonic, scalePicker.mode));
-    setDirty(true);
+    markDirty();
   }
   function removeScaleZone(bar: number) {
     setScaleAssignments((prev) => prev.filter((a) => !(bar >= a.startBar && bar <= a.endBar)));
-    setDirty(true);
+    markDirty();
   }
   // Calcula y propone la transposición de la zona hacia la escala del selector.
   function startScaleTranspose() {
@@ -2196,7 +2458,7 @@ export default function ScoreViewer({
     }
     setTrackPrograms((p) => ({ ...p, [index]: program }));
     midiDirtyRef.current = true;
-    setDirty(true);
+    markDirty();
   }
   // Elige el instrumento de render de una pista desde el selector (valor codificado:
   // "P:<programa>" = SF2/General MIDI, "I:<id>" = instrumento SFZ del catálogo).
@@ -2249,7 +2511,7 @@ export default function ScoreViewer({
         pendingPrefsRef.current = isWrapper && parsed.prefs ? parsed.prefs : null;
         api.renderScore(alphaTab.model.JsonConverter.jsonToScore(scoreJson));
         midiDirtyRef.current = true;
-        setDirty(true);
+        markDirty();
         setImportMsg({ ok: true, text: isWrapper ? "Proyecto Musix cargado. Recuerda guardar." : "Partitura JSON cargada." });
       } catch (err) {
         console.error("[import] JSON/Musix", err);
@@ -2269,7 +2531,7 @@ export default function ScoreViewer({
         freshLoadRef.current = false;
         api.load(bytes);
         midiDirtyRef.current = true;
-        setDirty(true);
+        markDirty();
         setImportMsg({ ok: true, text: "Fichero cargado. Recuerda guardar." });
       } catch (err) {
         console.error("[import] load inicial", err);
@@ -2339,7 +2601,7 @@ export default function ScoreViewer({
       const json = alphaTab.model.JsonConverter.scoreToJson(score);
       api.renderScore(alphaTab.model.JsonConverter.jsonToScore(json));
       midiDirtyRef.current = true;
-      setDirty(true);
+      markDirty();
       setImportMsg({
         ok: true,
         text: `Añadida${names.length > 1 ? "s" : ""}: ${names.join(", ")}`,
@@ -2361,23 +2623,119 @@ export default function ScoreViewer({
   }
 
   // ── Persistencia / export ──────────────────────────────────────
-  async function handleSave() {
-    const api = apiRef.current;
-    if (!api?.score || !onSave) return;
-    setSaving(true);
-    try {
-      await onSave(JSON.parse(alphaTab.model.JsonConverter.scoreToJson(api.score)));
-      const dt = new Date();
-      setSavedAt(`${dt.getHours()}:${String(dt.getMinutes()).padStart(2, "0")}`);
-      setDirty(false);
-    } catch (err) {
-      // No se guardó (red, conflicto de versiones…): la página que nos aloja ya
-      // muestra el motivo; aquí la partitura sigue marcada como "sin guardar".
-      console.warn("[guardar]", err);
-    } finally {
-      setSaving(false);
-    }
+  // Cualquier cambio en la partitura: marca "sin guardar" y (re)programa el
+  // guardado automático para cuando pasen AUTOSAVE_MS sin más cambios.
+  function markDirty() {
+    revRef.current++;
+    setDirty(true);
+    if (!inFlightRef.current) retryRef.current = 0;
+    scheduleAutosave(AUTOSAVE_MS);
   }
+  function scheduleAutosave(delay: number) {
+    window.clearTimeout(autoTimerRef.current);
+    if (!autosaveOnRef.current || conflictRef.current) return;
+    autoTimerRef.current = window.setTimeout(() => void runSave("auto"), delay);
+  }
+  // Guarda la partitura. `auto`: guardado automático (sin diálogos; un conflicto lo
+  // pausa); `manual`: botón o Ctrl+S; `force`: el usuario eligió sobrescribir la
+  // versión del servidor. Nunca hay dos guardados a la vez: si se pide uno durante
+  // otro, se repite al terminar (con lo que haya cambiado mientras).
+  async function runSave(mode: "auto" | "manual" | "force") {
+    const api = apiRef.current;
+    const save = onSaveRef.current;
+    if (!api?.score || !save) return;
+    if (mode === "auto" && (!autosaveOnRef.current || conflictRef.current)) return;
+    if (inFlightRef.current) {
+      const prev = pendingSaveRef.current;
+      const rank = { auto: 0, manual: 1, force: 2 } as const;
+      if (!prev || rank[mode] > rank[prev]) pendingSaveRef.current = mode;
+      return;
+    }
+    window.clearTimeout(autoTimerRef.current);
+    const rev = revRef.current;
+    if (mode === "auto" && rev === savedRevRef.current) return; // nada nuevo
+    let json: Record<string, unknown>;
+    try {
+      json = JSON.parse(alphaTab.model.JsonConverter.scoreToJson(api.score));
+    } catch (err) {
+      console.error("[guardar] serializar", err);
+      setSaveIssue("error");
+      return;
+    }
+    setSaving(true);
+    const task = (async () => {
+      try {
+        await save(json, { auto: mode === "auto", force: mode === "force" });
+        savedRevRef.current = rev;
+        retryRef.current = 0;
+        conflictRef.current = false;
+        setSaveIssue(null);
+        const dt = new Date();
+        setSavedAt(`${dt.getHours()}:${String(dt.getMinutes()).padStart(2, "0")}`);
+        if (revRef.current === rev) setDirty(false);
+      } catch (err) {
+        // El motivo lo muestra la página (aviso de conflicto, error de red…); aquí
+        // la partitura sigue "sin guardar".
+        console.warn("[guardar]", err);
+        if (isConflict(err)) {
+          conflictRef.current = true;
+          setSaveIssue("conflict");
+        } else {
+          setSaveIssue("error");
+          // Sin red o fallo del servidor: reintento automático con espera creciente.
+          if (isRetryable(err) && autosaveOnRef.current) {
+            const delay = Math.min(AUTOSAVE_RETRY_MAX_MS, 2000 * 2 ** retryRef.current);
+            retryRef.current++;
+            scheduleAutosave(delay);
+          }
+        }
+      }
+    })();
+    inFlightRef.current = task;
+    await task;
+    inFlightRef.current = null;
+    setSaving(false);
+    // Guardado pedido durante este: se hace ahora, con lo que haya cambiado mientras.
+    const again = pendingSaveRef.current;
+    pendingSaveRef.current = null;
+    if (again === "force" || (again && revRef.current !== savedRevRef.current)) void runSave(again);
+  }
+  const runSaveRef = useRef(runSave);
+  runSaveRef.current = runSave;
+  function handleSave() {
+    void runSave("manual");
+  }
+  // La página puede pedir un guardado (p. ej. «Guardar mi versión» tras un conflicto).
+  useEffect(() => {
+    if (!controlRef) return;
+    controlRef.current = { save: (o) => runSaveRef.current(o?.force ? "force" : "manual") };
+    return () => {
+      controlRef.current = null;
+    };
+  }, [controlRef]);
+  // Activar/desactivar el guardado automático (preferencia de este navegador).
+  function toggleAutosave() {
+    const next = !autosaveOn;
+    setAutosaveOn(next);
+    autosaveOnRef.current = autosave && next;
+    try {
+      localStorage.setItem(AUTOSAVE_PREF_KEY, next ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+    if (next && revRef.current !== savedRevRef.current) scheduleAutosave(AUTOSAVE_MS);
+    if (!next) window.clearTimeout(autoTimerRef.current);
+  }
+  // Aviso del navegador al cerrar/recargar con cambios sin guardar o en vuelo.
+  useEffect(() => {
+    if (!onSave || !(dirty || saving)) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [dirty, saving, onSave]);
   function download(name: string, data: BlobPart, type = "application/octet-stream") {
     const url = URL.createObjectURL(new Blob([data], { type }));
     const a = document.createElement("a");
@@ -2710,20 +3068,68 @@ export default function ScoreViewer({
               >
                 <span className="text-xs font-semibold">2.</span>
               </ToolButton>
-              <Tooltip label="Marca de salto" desc="Segno, Coda, Fine, Da Capo, D.S…">
-                <select
-                  aria-label="Marca de salto/repetición"
-                  className="h-8 rounded bg-ink-700 px-1.5 text-xs text-slate-200"
-                  value={selection.direction ?? ""}
-                  onChange={(e) => setDirection(e.target.value === "" ? null : Number(e.target.value))}
-                >
-                  {DIRECTIONS.map((d) => (
-                    <option key={d.label} value={d.value ?? ""}>
-                      {d.label}
-                    </option>
-                  ))}
-                </select>
-              </Tooltip>
+              <Menu
+                align="left"
+                width={230}
+                trigger={
+                  <Tooltip
+                    label="Marcas de salto"
+                    desc="Segno, Coda, Fine, To Coda, D.C., D.S… Un compás puede llevar varias."
+                  >
+                    <button
+                      type="button"
+                      aria-label="Marcas de salto"
+                      className={`flex h-8 max-w-[150px] items-center gap-1 rounded px-1.5 text-xs ${
+                        selection.directions.length
+                          ? "bg-accent/20 text-accent"
+                          : "bg-ink-700 text-slate-300 hover:bg-ink-600"
+                      }`}
+                    >
+                      <span className="truncate">
+                        {selection.directions.length
+                          ? DIRECTIONS.filter((d) => selection.directions.includes(d.value))
+                              .map((d) => d.label)
+                              .join(", ")
+                          : "Saltos"}
+                      </span>
+                      <Icon name="chevronDown" size={12} />
+                    </button>
+                  </Tooltip>
+                }
+              >
+                {(close) => (
+                  <div role="menu" aria-label="Marcas de salto del compás">
+                    {DIRECTIONS.map((d) => {
+                      const on = selection.directions.includes(d.value);
+                      return (
+                        <button
+                          key={d.value}
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={on}
+                          title={d.desc}
+                          onClick={() => toggleDirection(d.value)}
+                          className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-slate-200 hover:bg-ink-700"
+                        >
+                          <span className={`flex h-4 w-4 items-center justify-center ${on ? "text-accent" : "text-transparent"}`}>
+                            <Icon name="check" size={14} />
+                          </span>
+                          {d.label}
+                        </button>
+                      );
+                    })}
+                    <div className="my-1 h-px bg-ink-600" />
+                    <MenuItem
+                      onClick={() => {
+                        toggleDirection(null);
+                        close();
+                      }}
+                    >
+                      Quitar todas
+                    </MenuItem>
+                  </div>
+                )}
+              </Menu>
             </div>
           </div>
 
@@ -2787,6 +3193,45 @@ export default function ScoreViewer({
   const score = apiRef.current?.score;
   const barCount = score?.masterBars.length ?? 0;
   const barIdx = Array.from({ length: barCount }, (_, i) => i);
+  // Estado de guardado que se muestra junto al botón Guardar.
+  const autoActive = autosave && autosaveOn;
+  const saveStatus: { key: string; label: string; dot: string; hint: string } = saving
+    ? { key: "saving", label: "Guardando…", dot: "bg-sky-400 animate-pulse", hint: "Guardando los cambios…" }
+    : saveIssue === "conflict"
+      ? {
+          key: "conflict",
+          label: "Sin guardar",
+          dot: "bg-amber-400",
+          hint: "La partitura ha cambiado fuera de este editor. Elige qué hacer en el aviso de arriba; mientras, no se guarda automáticamente.",
+        }
+      : saveIssue === "error" && dirty
+        ? {
+            key: "error",
+            label: "Error al guardar",
+            dot: "bg-red-500",
+            hint: autoActive
+              ? "No se pudo guardar. Se reintentará automáticamente; también puedes pulsar Guardar."
+              : "No se pudo guardar. Comprueba la conexión y vuelve a intentarlo.",
+          }
+        : dirty
+          ? {
+              key: "dirty",
+              label: "Sin guardar",
+              dot: "bg-amber-400",
+              hint: autoActive
+                ? "Hay cambios sin guardar: se guardarán solos en unos segundos."
+                : "Hay cambios sin guardar. El guardado automático está desactivado.",
+            }
+          : {
+              key: "saved",
+              label: "Guardado",
+              dot: "bg-emerald-500",
+              hint: savedAt
+                ? `Guardado a las ${savedAt}.${autoActive ? " Los cambios se guardan automáticamente." : ""}`
+                : autoActive
+                  ? "Los cambios se guardan automáticamente."
+                  : "Sin cambios pendientes.",
+            };
   const setTracksView = (v: "list" | "timeline") => setLayout({ ...layout, tracksView: v });
   const tracksBlockContent = (
     <div className="px-3 py-3">
@@ -2995,7 +3440,7 @@ export default function ScoreViewer({
                       <button
                         key={i}
                         title={`Compás ${i + 1}`}
-                        onClick={() => apiRef.current && (apiRef.current.tickPosition = barBoundsRef.current[i] ?? 0)}
+                        onClick={() => seekToBar(i)}
                         className="h-3.5 w-3.5 shrink-0 pr-px"
                       >
                         <span
@@ -3186,18 +3631,62 @@ export default function ScoreViewer({
 
         <div className="ml-auto flex items-center gap-1.5">
           {onSave && (
-            <Tooltip label={dirty ? "Sin guardar" : savedAt ? `Guardado ${savedAt}` : "Guardar"}>
-              <button className={`${iconBtn} relative`} onClick={handleSave} disabled={!hasScore || saving} aria-label="Guardar">
-                <Icon name="save" size={17} />
-                {hasScore && (
-                  <span
-                    className={`absolute right-0.5 top-0.5 h-2 w-2 rounded-full ring-2 ring-ink-800 ${
-                      dirty ? "bg-red-500" : "bg-emerald-500"
-                    }`}
-                  />
-                )}
-              </button>
-            </Tooltip>
+            <>
+              <Tooltip label="Guardar ahora (Ctrl+S)">
+                <button className={iconBtn} onClick={handleSave} disabled={!hasScore || saving} aria-label="Guardar">
+                  <Icon name="save" size={17} />
+                </button>
+              </Tooltip>
+              {hasScore && (
+                <Menu
+                  width={230}
+                  trigger={
+                    <button
+                      type="button"
+                      data-testid="save-status"
+                      data-status={saveStatus.key}
+                      title={saveStatus.hint}
+                      className="flex h-8 items-center gap-1.5 rounded-md px-1.5 text-xs text-slate-400 hover:bg-ink-700"
+                    >
+                      <span className={`h-2 w-2 shrink-0 rounded-full ${saveStatus.dot}`} />
+                      <span className="whitespace-nowrap" role="status" aria-live="polite">
+                        {saveStatus.label}
+                      </span>
+                    </button>
+                  }
+                >
+                  {(close) => (
+                    <>
+                      <p className="px-2.5 pb-1.5 pt-1 text-xs leading-snug text-slate-400">{saveStatus.hint}</p>
+                      <MenuItem
+                        onClick={() => {
+                          handleSave();
+                          close();
+                        }}
+                      >
+                        <Icon name="save" size={14} />
+                        Guardar ahora
+                        <span className="ml-auto text-[11px] text-slate-500">Ctrl+S</span>
+                      </MenuItem>
+                      {autosave && (
+                        <button
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={autosaveOn}
+                          onClick={toggleAutosave}
+                          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm text-slate-200 hover:bg-ink-700"
+                        >
+                          <span className={`flex h-4 w-4 items-center justify-center ${autosaveOn ? "text-accent" : "text-transparent"}`}>
+                            <Icon name="check" size={14} />
+                          </span>
+                          Guardado automático
+                        </button>
+                      )}
+                    </>
+                  )}
+                </Menu>
+              )}
+            </>
           )}
           <Menu
             width={150}
@@ -3351,13 +3840,27 @@ export default function ScoreViewer({
                     </div>
                   ))}
                 {editMode &&
-                  incompleteBoxes.map((b, i) => (
+                  fillBoxes.map((b, i) => (
                     <div
-                      key={i}
-                      className="pointer-events-none absolute rounded-sm border border-red-500/50 bg-red-500/10"
+                      key={`f${i}`}
+                      data-testid="bar-fill-issue"
+                      data-kind={b.over ? "over" : "under"}
+                      className={`pointer-events-none absolute rounded-sm border ${
+                        b.over ? "border-red-500/60 bg-red-500/10" : "border-amber-400/60 bg-amber-400/10"
+                      }`}
                       style={{ left: b.x, top: b.y, width: b.w, height: b.h }}
-                      title="Compás incompleto"
-                    />
+                    >
+                      {/* Distintivo con el detalle al pasar el ratón (la caja no captura clics). */}
+                      <span
+                        className={`pointer-events-auto absolute -top-2 right-0.5 flex h-4 min-w-[1rem] cursor-help items-center justify-center rounded-full px-1 text-[10px] font-bold leading-none text-ink-900 shadow ${
+                          b.over ? "bg-red-500" : "bg-amber-400"
+                        }`}
+                        title={b.text}
+                        aria-label={b.text}
+                      >
+                        {b.over ? "+" : "−"}
+                      </span>
+                    </div>
                   ))}
                 {editMode &&
                   multiBoxes.map((b, i) => (

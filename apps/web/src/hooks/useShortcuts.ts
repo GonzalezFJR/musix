@@ -19,6 +19,7 @@ export interface ShortcutHandlers {
   onPlace?: () => void;
   onDot?: () => void;
   onEditLyric?: () => void;
+  onSave?: () => void;
 }
 
 function isTyping(el: EventTarget | null): boolean {
@@ -37,6 +38,14 @@ export function useShortcuts(handlers: ShortcutHandlers) {
     function onKey(e: KeyboardEvent) {
       const h = ref.current;
 
+      // Guardar ya (Ctrl/Cmd+S), también escribiendo en un campo: nunca el
+      // "Guardar página" del navegador.
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "s" || e.key === "S")) {
+        if (!h.onSave) return;
+        e.preventDefault();
+        if (!e.repeat) h.onSave();
+        return;
+      }
       // Deshacer / rehacer (también funciona con foco en controles).
       if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z")) {
         if (isTyping(e.target)) return;

@@ -19,8 +19,9 @@ async function blankScore(): Promise<Record<string, unknown>> {
 
 /**
  * Editor sin cuenta. Todo ocurre en el navegador: abrir ficheros, editar,
- * reproducir y exportar. "Guardar" escribe un único borrador en IndexedDB; no hay
- * ninguna llamada al backend (ni proyectos en la nube, ni render de audio).
+ * reproducir y exportar. "Guardar" (y el guardado automático, unos segundos
+ * después de cada cambio) escribe un único borrador en IndexedDB; no hay ninguna
+ * llamada al backend (ni proyectos en la nube, ni render de audio).
  */
 export default function GuestEditorPage() {
   const { user } = useAuth();
@@ -115,6 +116,7 @@ export default function GuestEditorPage() {
             title="partitura"
             projectId="guest"
             onSave={handleSave}
+            autosave
             editMode={editMode}
             onEditModeChange={setEditMode}
             onScoreLoadedChange={setViewerHasScore}

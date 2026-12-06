@@ -55,8 +55,8 @@ export default function MetronomeSettings({
             ]}
           />
           <p className="text-xs leading-snug text-slate-500">
-            Click track propio (acentos y subdivisiones). Se alinea al inicio de reproducción y
-            al tempo base.
+            Click track propio (acentos y subdivisiones). Sigue la reproducción: cambios de tempo y
+            de compás, repeticiones, saltos y bucle.
           </p>
         </Popover>
       </div>
