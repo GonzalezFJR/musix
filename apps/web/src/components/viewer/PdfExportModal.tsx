@@ -271,7 +271,7 @@ export default function PdfExportModal({ open, onClose, score, tracks, title }: 
         {/* Previsualización */}
         <div className="min-w-0 flex-1 overflow-auto rounded-md bg-[#e9e8e4] p-3" style={{ maxHeight: "70vh" }}>
           {!ready && <div className="p-6 text-center text-sm text-slate-500">Generando previsualización…</div>}
-          <div className="mx-auto bg-white shadow" style={{ width: previewWidth * scale, maxWidth: "100%" }}>
+          <div className="mx-auto bg-paper shadow" style={{ width: previewWidth * scale, maxWidth: "100%" }}>
             <div ref={hostRef} />
           </div>
         </div>

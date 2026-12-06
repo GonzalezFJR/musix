@@ -144,7 +144,7 @@ export function frameClass(v: ViewConfig): string {
     case "central":
       return "mx-auto max-w-[1000px] rounded-md bg-[#fbfaf7] p-8 shadow-md";
     case "folio":
-      return "mx-auto my-6 bg-white p-12 shadow-xl";
+      return "mx-auto my-6 bg-paper p-12 shadow-xl";
     default:
       return "min-h-full bg-[#f7f6f3] p-4";
   }

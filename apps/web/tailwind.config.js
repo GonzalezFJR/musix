@@ -9,6 +9,11 @@ export default {
   theme: {
     extend: {
       colors: {
+        // «Blanco» del texto destacado (títulos, seleccionados): blanco en los temas
+        // oscuros y el gris más oscuro en el claro, para que `text-white` se lea en
+        // los tres. Para un blanco de verdad (papel, interruptores) está `paper`.
+        white: v("--white"),
+        paper: "#ffffff",
         // Superficies (fondos/paneles). Redefinidas por tema vía variables CSS.
         ink: {
           900: v("--ink-900"),

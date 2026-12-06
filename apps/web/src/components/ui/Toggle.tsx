@@ -25,7 +25,7 @@ export default function Toggle({ checked, onChange, label, disabled }: TogglePro
         }`}
       >
         <span
-          className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${
+          className={`inline-block h-3 w-3 transform rounded-full bg-paper transition-transform ${
             checked ? "translate-x-3.5" : "translate-x-0.5"
           }`}
         />

@@ -462,6 +462,13 @@ export const api = {
       jsonBody("POST", { expected_etag: expectedEtag }),
     );
   },
+  // Crea un proyecto a partir de un fichero (GP, MusicXML, MuseScore, MIDI, .mu6…).
+  importProject(file: File, folderId: string | null) {
+    const form = new FormData();
+    form.append("file", file);
+    if (folderId) form.append("folder_id", folderId);
+    return request<Project>("/projects/import", { method: "POST", body: form });
+  },
   async uploadFile(id: string, file: File) {
     const form = new FormData();
     form.append("file", file);

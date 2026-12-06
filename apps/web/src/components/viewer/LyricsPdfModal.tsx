@@ -157,7 +157,7 @@ export default function LyricsPdfModal({ open, onClose, track, notation, config,
         {/* Previsualización (paper) */}
         <div className="min-w-0 flex-1 overflow-auto rounded-md bg-[#e9e8e4] p-3" style={{ maxHeight: "60vh" }}>
           <div
-            className="mx-auto bg-white p-6 font-mono text-slate-800 shadow"
+            className="mx-auto bg-paper p-6 font-mono text-slate-800 shadow"
             style={{ width: orientation === "portrait" ? 520 : 720, fontSize, maxWidth: "100%" }}
             dangerouslySetInnerHTML={{ __html: `<h1 style="font-size:${Math.round(fontSize * 1.6)}px;margin:0 0 12px;font-weight:700;">${esc(title)}</h1>${buildHtml()}` }}
           />

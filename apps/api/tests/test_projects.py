@@ -1,3 +1,4 @@
+import json
 """Proyectos: CRUD, aislamiento entre usuarios y bloqueo optimista (ETag)."""
 
 import shutil
@@ -95,3 +96,30 @@ def test_score_api_and_editor_share_the_etag(client, admin_headers):
         f"/api/projects/{pid}", json={"score": SCORE_A, "expected_etag": etag}, headers=admin_headers
     )
     assert stale.status_code == 409
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="requiere Node (score-engine)")
+def test_import_a_score_file_into_a_new_project(client, user_headers, admin_headers):
+    """Soltar un fichero en la portada: el servidor lo convierte y crea el proyecto."""
+    folder = client.post("/api/folders", json={"name": "Temas"}, headers=user_headers).json()
+    tex = b'\\title "Riff importado"\n.\n3.6.4 5.6.4 3.6.4 0.6.4 | 5.5.2 3.5.2'
+    resp = client.post("/api/projects/import", headers=user_headers,
+                       files={"file": ("riff.atex", tex)}, data={"folder_id": folder["id"]})
+    assert resp.status_code == 201, resp.text
+    project = resp.json()
+    assert project["title"] == "Riff importado" and project["folder_id"] == folder["id"]
+    assert project["has_score"] and project["etag"] and project["score"]["tracks"]
+    assert project["original_filename"] == "riff.atex"
+
+    # Un .mu6 exportado se vuelve a importar tal cual (sin fichero original).
+    mu6 = json.dumps({"format": "musix", "version": 1, "score": project["score"]}).encode()
+    again = client.post("/api/projects/import", headers=user_headers, files={"file": ("copia.mu6", mu6)})
+    assert again.status_code == 201 and again.json()["score"]["tracks"]
+
+    bad = client.post("/api/projects/import", headers=user_headers, files={"file": ("x.pdf", b"%PDF")})
+    assert bad.status_code == 415
+    broken = client.post("/api/projects/import", headers=user_headers, files={"file": ("roto.gp", b"no es gp")})
+    assert broken.status_code == 400
+    other = client.post("/api/projects/import", headers=admin_headers,
+                        files={"file": ("riff.atex", tex)}, data={"folder_id": folder["id"]})
+    assert other.status_code == 404  # carpeta de otro usuario

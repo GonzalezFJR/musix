@@ -49,6 +49,10 @@ export type IconName =
   | "logout"
   | "folderPlus"
   | "shield"
+  | "library"
+  | "folder"
+  | "file"
+  | "fileImport"
   | "history";
 
 const P = {
@@ -170,10 +174,11 @@ const PATHS: Record<IconName, React.ReactNode> = {
       <circle cx="16.5" cy="15" r="2.5" {...FILLED} />
     </g>
   ),
+  // Engranaje: ajustes.
   settings: (
     <g {...P}>
-      <circle cx="12" cy="12" r="3" />
-      <path d="M12 2.8v2.4M12 18.8v2.4M21.2 12h-2.4M5.2 12H2.8M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7M18.5 18.5l-1.7-1.7M7.2 7.2 5.5 5.5" />
+      <path d="M10.3 3.5h3.4l.5 2.3 1.6.9 2.2-.8 1.7 2.9-1.7 1.6v1.8l1.7 1.6-1.7 2.9-2.2-.8-1.6.9-.5 2.3h-3.4l-.5-2.3-1.6-.9-2.2.8-1.7-2.9 1.7-1.6v-1.8L4.3 8.8 6 5.9l2.2.8 1.6-.9.5-2.3Z" />
+      <circle cx="12" cy="12" r="2.6" />
     </g>
   ),
   upload: (
@@ -317,6 +322,36 @@ const PATHS: Record<IconName, React.ReactNode> = {
     <g {...P}>
       <path d="M12 3l7 3v5c0 4.5-3 7.6-7 9-4-1.4-7-4.5-7-9V6l7-3Z" />
       <path d="M9 12l2 2 4-4" />
+    </g>
+  ),
+  // Biblioteca: dos hojas de partitura apiladas, con una nota.
+  library: (
+    <g {...P}>
+      <path d="M8 4h9a1 1 0 0 1 1 1v13" />
+      <rect x="5" y="7" width="10" height="13" rx="1" />
+      <path d="M11.5 10.5v5" />
+      <circle cx="10" cy="15.8" r="1.5" />
+    </g>
+  ),
+  // Carpeta.
+  folder: (
+    <g {...P}>
+      <path d="M4 7a1 1 0 0 1 1-1h3.5l2 2H19a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7Z" />
+    </g>
+  ),
+  // Fichero (con esquina doblada).
+  file: (
+    <g {...P}>
+      <path d="M7 3.5h6.5L18 8v11.5a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1Z" />
+      <path d="M13.5 3.5V8H18" />
+    </g>
+  ),
+  // Importar fichero: hoja con flecha entrando.
+  fileImport: (
+    <g {...P}>
+      <path d="M7 3.5h6.5L18 8v11.5a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1Z" />
+      <path d="M13.5 3.5V8H18" />
+      <path d="M12 10.5v6M9.5 14l2.5 2.5 2.5-2.5" />
     </g>
   ),
 };

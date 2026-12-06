@@ -102,7 +102,7 @@ function JobCard({ job, onChanged }: { job: AudioJob; onChanged: () => void }) {
             <button
               onClick={toProject}
               disabled={busy}
-              className="w-full rounded bg-emerald-600 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+              className="w-full rounded bg-emerald-600 py-1.5 text-xs font-semibold text-paper hover:bg-emerald-500 disabled:opacity-50"
             >
               Convertir a proyecto Musix
             </button>
@@ -182,7 +182,7 @@ export default function AudioLabPage() {
               <button
                 key={k}
                 onClick={() => setKind(k)}
-                className={`rounded px-3 py-1.5 text-xs ${kind === k ? "bg-sky-600 text-white" : "bg-slate-800 text-slate-300"}`}
+                className={`rounded px-3 py-1.5 text-xs ${kind === k ? "bg-sky-600 text-paper" : "bg-slate-800 text-slate-300"}`}
               >
                 {KIND_LABEL[k]}
               </button>
@@ -228,7 +228,7 @@ export default function AudioLabPage() {
           <button
             onClick={submit}
             disabled={submitting}
-            className="w-full rounded bg-sky-600 py-2 text-sm font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+            className="w-full rounded bg-sky-600 py-2 text-sm font-semibold text-paper hover:bg-sky-500 disabled:opacity-50"
           >
             {submitting ? "Enviando…" : "Procesar"}
           </button>

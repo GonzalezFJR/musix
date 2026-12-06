@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { useAuth } from "../auth/AuthContext";
@@ -8,6 +8,10 @@ import Tooltip from "../components/ui/Tooltip";
 import { api, ApiError, type Folder, type ProjectSummary, type TrashedProject } from "../lib/api";
 
 const DRAG_KEY = "application/x-musix-project";
+// Ficheros que se pueden soltar (o elegir) para crear un proyecto. Los convierte el servidor.
+const IMPORT_ACCEPT =
+  ".gp,.gp3,.gp4,.gp5,.gpx,.musicxml,.mxl,.xml,.mscz,.mscx,.cap,.capx,.mid,.midi,.atex,.alphatex,.tex,.mu6,.json";
+const isFileDrag = (e: React.DragEvent) => e.dataTransfer.types.includes("Files");
 
 export default function DashboardPage() {
   const { user, logout } = useAuth();
@@ -18,6 +22,11 @@ export default function DashboardPage() {
   const [currentFolder, setCurrentFolder] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | "root" | null>(null);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  // Importación de ficheros (soltados en la página o elegidos con el botón).
+  const [fileDrag, setFileDrag] = useState(false);
+  const [importing, setImporting] = useState<string | null>(null);
+  const [importErrors, setImportErrors] = useState<string[]>([]);
+  const importInputRef = useRef<HTMLInputElement>(null);
   // Papelera: proyectos borrados que aún se pueden recuperar.
   const [trash, setTrash] = useState<TrashedProject[] | null>(null);
 
@@ -118,19 +127,53 @@ export default function DashboardPage() {
     refresh();
   }
 
+  // ── Importar ficheros ─────────────────────────────────────────
+  // Uno a uno (el servidor limita las conversiones por minuto). Con un solo fichero
+  // se abre el proyecto; con varios se quedan en la carpeta y se avisa de los fallos.
+  async function importFiles(files: File[], folderId: string | null) {
+    if (!files.length || importing) return;
+    setImportErrors([]);
+    const errors: string[] = [];
+    let last: string | null = null;
+    for (const [i, file] of files.entries()) {
+      setImporting(files.length > 1 ? `Importando ${i + 1} de ${files.length}: ${file.name}…` : `Importando ${file.name}…`);
+      try {
+        last = (await api.importProject(file, folderId)).id;
+      } catch (e) {
+        errors.push(`${file.name}: ${e instanceof ApiError ? e.message : "no se pudo importar"}`);
+      }
+    }
+    setImporting(null);
+    if (files.length === 1 && last) {
+      navigate(`/projects/${last}`);
+      return;
+    }
+    setImportErrors(errors);
+    setTrash(null);
+    setCurrentFolder(folderId);
+    await refresh();
+  }
+
   // ── Drag & drop ───────────────────────────────────────────────
   function onDragStart(e: React.DragEvent, projectId: string) {
     e.dataTransfer.setData(DRAG_KEY, String(projectId));
     e.dataTransfer.effectAllowed = "move";
   }
+  // Soltar sobre una carpeta: mover un proyecto o importar ficheros dentro de ella.
   function onDropTo(e: React.DragEvent, folderId: string | null) {
     e.preventDefault();
+    e.stopPropagation();
     setDropTarget(null);
+    setFileDrag(false);
+    if (isFileDrag(e)) {
+      void importFiles(Array.from(e.dataTransfer.files), folderId);
+      return;
+    }
     const raw = e.dataTransfer.getData(DRAG_KEY);
     if (raw) moveProject(raw, folderId);
   }
   function allowDrop(e: React.DragEvent) {
-    if (e.dataTransfer.types.includes(DRAG_KEY)) e.preventDefault();
+    if (e.dataTransfer.types.includes(DRAG_KEY) || isFileDrag(e)) e.preventDefault();
   }
 
   // Render recursivo del árbol de carpetas en la barra lateral.
@@ -158,7 +201,10 @@ export default function DashboardPage() {
                 onDragLeave={() => setDropTarget((t) => (t === f.id ? null : t))}
                 onDrop={(e) => onDropTo(e, f.id)}
               >
-                <span className="truncate">📁 {f.name}</span>
+                <span className="flex min-w-0 items-center gap-2">
+                  <Icon name="folder" size={15} className="shrink-0 text-slate-400" />
+                  <span className="truncate">{f.name}</span>
+                </span>
                 <span className="ml-auto hidden gap-1 group-hover:flex">
                   <button
                     className="text-xs text-slate-500 hover:text-accent"
@@ -168,7 +214,7 @@ export default function DashboardPage() {
                     }}
                     title="Renombrar"
                   >
-                    ✎
+                    <Icon name="edit" size={13} />
                   </button>
                   <button
                     className="text-xs text-slate-500 hover:text-red-400"
@@ -178,7 +224,7 @@ export default function DashboardPage() {
                     }}
                     title="Eliminar"
                   >
-                    ✕
+                    <Icon name="close" size={13} />
                   </button>
                 </span>
               </div>
@@ -191,7 +237,33 @@ export default function DashboardPage() {
   }
 
   return (
-    <div className="flex h-full flex-col">
+    <div
+      className="relative flex h-full flex-col"
+      // Ficheros soltados en cualquier punto de la página: a la carpeta abierta.
+      onDragOver={(e) => {
+        if (!isFileDrag(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+        setFileDrag(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.relatedTarget || !e.currentTarget.contains(e.relatedTarget as Node)) setFileDrag(false);
+      }}
+      onDrop={(e) => {
+        if (!isFileDrag(e)) return;
+        e.preventDefault();
+        setFileDrag(false);
+        void importFiles(Array.from(e.dataTransfer.files), trash ? null : currentFolder);
+      }}
+    >
+      {fileDrag && (
+        <div className="pointer-events-none absolute inset-2 z-40 flex items-end justify-center rounded-2xl border-2 border-dashed border-accent bg-accent/5 pb-10">
+          <span className="flex items-center gap-2 rounded-full bg-ink-800 px-5 py-2.5 text-sm font-medium text-white shadow-lg">
+            <Icon name="fileImport" size={18} className="text-accent" />
+            Suelta para importar (Guitar Pro, MusicXML, MuseScore, MIDI, .mu6…)
+          </span>
+        </div>
+      )}
       {/* Barra superior: marca + acciones + cuenta. */}
       <header className="flex flex-wrap items-center gap-3 border-b border-ink-700 bg-ink-800 px-6 py-3">
         <Link to="/landing" className="text-lg font-bold text-white transition-opacity hover:opacity-80">
@@ -211,6 +283,25 @@ export default function DashboardPage() {
           >
             <Icon name="folderPlus" size={16} /> Nueva carpeta
           </button>
+          <button
+            className="flex items-center gap-2 rounded-full bg-ink-700 px-4 py-2 text-sm font-medium text-slate-200 transition-colors hover:bg-ink-600 disabled:opacity-50"
+            onClick={() => importInputRef.current?.click()}
+            disabled={!!importing}
+          >
+            <Icon name="fileImport" size={16} /> Importar
+          </button>
+          <input
+            ref={importInputRef}
+            type="file"
+            multiple
+            accept={IMPORT_ACCEPT}
+            className="hidden"
+            onChange={(e) => {
+              const files = Array.from(e.target.files ?? []);
+              e.target.value = "";
+              void importFiles(files, trash ? null : currentFolder);
+            }}
+          />
         </div>
 
         <div className="ml-auto flex items-center gap-1">
@@ -281,7 +372,9 @@ export default function DashboardPage() {
             onDragLeave={() => setDropTarget((t) => (t === "root" ? null : t))}
             onDrop={(e) => onDropTo(e, null)}
           >
-            🏠 Todos los proyectos
+            <span className="flex items-center gap-2">
+              <Icon name="library" size={15} className="shrink-0" /> Todos los proyectos
+            </span>
           </div>
           <FolderTree parentId={null} depth={0} />
           <div
@@ -310,6 +403,33 @@ export default function DashboardPage() {
               </span>
             ))}
           </nav>
+
+          {(importing || importErrors.length > 0) && (
+            <div
+              className={`mb-4 flex items-start gap-3 rounded-lg border px-4 py-3 text-sm ${
+                importing ? "border-accent/40 bg-accent/10 text-slate-200" : "border-red-500/40 bg-red-500/10 text-slate-200"
+              }`}
+            >
+              <Icon name={importing ? "fileImport" : "close"} size={16} className={importing ? "mt-0.5 text-accent" : "mt-0.5 text-red-400"} />
+              <div className="min-w-0 flex-1">
+                {importing ?? (
+                  <>
+                    <p className="font-medium">{importErrors.length === 1 ? "No se pudo importar el fichero:" : `No se pudieron importar ${importErrors.length} ficheros:`}</p>
+                    <ul className="mt-1 space-y-0.5 text-slate-400">
+                      {importErrors.map((m) => (
+                        <li key={m} className="break-words">{m}</li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </div>
+              {!importing && (
+                <button className="text-xs text-slate-400 hover:text-accent" onClick={() => setImportErrors([])}>
+                  Cerrar
+                </button>
+              )}
+            </div>
+          )}
 
           {trash ? (
             <section>
@@ -362,7 +482,7 @@ export default function DashboardPage() {
                       onDragLeave={() => setDropTarget((t) => (t === f.id ? null : t))}
                       onDrop={(e) => onDropTo(e, f.id)}
                     >
-                      <span className="text-xl">📁</span>
+                      <Icon name="folder" size={20} className="shrink-0 text-accent" />
                       <span className="truncate font-medium text-white">{f.name}</span>
                     </li>
                   ))}
@@ -371,7 +491,8 @@ export default function DashboardPage() {
 
               {visibleProjects.length === 0 && subFolders.length === 0 ? (
                 <p className="text-slate-400">
-                  Esta carpeta está vacía. Crea un proyecto o arrastra uno aquí.
+                  Esta carpeta está vacía. Crea un proyecto, arrastra uno aquí o suelta un fichero
+                  (Guitar Pro, MusicXML, MuseScore, MIDI…) para importarlo.
                 </p>
               ) : (
                 <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -386,7 +507,18 @@ export default function DashboardPage() {
                         <h3 className="truncate font-semibold text-white">{p.title}</h3>
                         <p className="truncate text-sm text-slate-400">{p.artist || "—"}</p>
                         <p className="mt-3 text-xs text-slate-500">
-                          {p.original_filename ? `📄 ${p.original_filename}` : p.has_score ? "♪ Partitura" : "Vacío"}
+                          {p.original_filename ? (
+                            <span className="flex items-center gap-1.5">
+                              <Icon name="file" size={13} className="shrink-0" />
+                              <span className="truncate">{p.original_filename}</span>
+                            </span>
+                          ) : p.has_score ? (
+                            <span className="flex items-center gap-1.5">
+                              <Icon name="music" size={13} className="shrink-0" /> Partitura
+                            </span>
+                          ) : (
+                            "Vacío"
+                          )}
                         </p>
                       </Link>
                       <button

@@ -193,6 +193,35 @@ async def create_project_from_midi(
     return _read(project)
 
 
+@router.post("/import", response_model=ProjectRead, status_code=status.HTTP_201_CREATED)
+async def import_project(
+    user: CurrentUser,
+    repos: Repos,
+    file: UploadFile,
+    folder_id: str | None = Form(None),
+) -> ProjectRead:
+    """Crea un proyecto a partir de un fichero (Guitar Pro, MusicXML, MuseScore, MIDI,
+    .mu6…), p. ej. al soltarlo en la portada. Lo convierte el sidecar, como los
+    enlaces de subida del MCP: queda guardado ya en formato Musix, con versión."""
+    filename = Path(file.filename or "").name or "fichero"
+    if Path(filename).suffix.lower() not in importer.SCORE_EXTS:
+        raise HTTPException(
+            status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            f"Formato no soportado: {Path(filename).suffix or '(sin extensión)'}",
+        )
+    if folder_id:
+        _validate_folder(folder_id, user.id, repos)
+    check_score_engine_quota(user.id)
+    data = await read_capped(file, MAX_SCORE_FILE_BYTES)
+    try:
+        project = importer.create_project(repos, user.id, filename, data, folder_id=folder_id or None)
+    except importer.ImportFailed as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    except score_engine.ScoreEngineUnavailable as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "El conversor no está disponible ahora mismo.") from exc
+    return _read(project)
+
+
 @router.get("/{project_id}", response_model=ProjectRead)
 def get_project(project_id: str, user: CurrentUser, repos: Repos) -> ProjectRead:
     project = _owned(project_id, user.id, repos)
