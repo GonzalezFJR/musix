@@ -7,10 +7,18 @@ cd "$(dirname "$0")/.."
 COMPOSE="docker compose -f docker-compose.prod.yml"
 
 echo "▶ git pull…"
+before=$(git rev-parse HEAD)
 git pull --ff-only
 
 echo "▶ build + up…"
 $COMPOSE up -d --build
+
+# Caddy monta su Caddyfile como fichero: tras un pull sigue viendo el antiguo
+# (otro inodo) y `up -d` no lo recrea. Si cambió, se reinicia.
+if ! git diff --quiet "$before" HEAD -- Caddyfile.prod; then
+  echo "▶ Caddyfile.prod cambió: reiniciando caddy…"
+  $COMPOSE restart caddy
+fi
 
 echo "▶ esperando health…"
 for i in $(seq 1 20); do
