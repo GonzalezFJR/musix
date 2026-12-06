@@ -17,7 +17,7 @@ producto) y a [AGENTS.md](../AGENTS.md) (despliegue).
 | Qué | Estado |
 |---|---|
 | Producción (`https://mu6.es`) | En pie. Corre `main` = `2b2f753` (17 jun 2026). |
-| Rama `dev` | Por delante de `main`: Score API, Audio Lab, MIDI→proyecto, la Fase 0 de este plan y la fase M1 del MCP (6 dic), **sin desplegar**. |
+| Rama `dev` | Por delante de `main`: Score API, Audio Lab, MIDI→proyecto, la Fase 0 de este plan y las fases M1 y M2 del MCP (6 dic), **sin desplegar**. |
 | Registro en producción | **Abierto** hasta que se despliegue la Fase 0 (ver 3.3). |
 | Tests / CI | Creados en la Fase 0 (antes no había). |
 | minibox | No verificado: desde la máquina de desarrollo no hay conexión ni por `minibox.local` (no resuelve) ni por la IP de tailscale (agota el tiempo). Contenedores, disco y `.env` de producción no se han podido inspeccionar. |
@@ -163,13 +163,13 @@ propietario). "Fase" indica dónde encaja lo pendiente (M1–M5 = fases del MCP,
 | S8 | IP del cliente = la de Caddy (Turnstile y límites inútiles) | `deps.client_ip` | hecho |
 | S9 | Un `state` de OAuth valía como token de sesión | `security.py` | hecho |
 | S10 | HTML sin escapar en el correo de contacto | `routers/contact.py` | hecho |
-| S11 | Sesión: JWT de 7 días en `localStorage`, sin revocación (ni al cambiar contraseña ni al degradar un rol) | `security.py`, `lib/api.ts` | pendiente — M2: tokens cortos + refresh, o un `token_version` por usuario |
+| S11 | Sesión: JWT de 7 días en `localStorage`, sin revocación (ni al cambiar contraseña ni al degradar un rol) | `security.py`, `lib/api.ts` | **hecho** (M2): `session_version` por usuario dentro del JWT. Se invalidan todas al restablecer la contraseña, al cambiar el rol, desde Ajustes ("cerrar sesión en los demás dispositivos") o desde el panel de admin. El JWT sigue en `localStorage` y dura 7 días |
 | S12 | Tokens de reseteo de contraseña guardados en claro (son la clave del item) | `db/*` | pendiente — guardar el hash, como las invitaciones |
 | S13 | `forgot-password` y contacto solo tienen captcha, sin límite por IP/email | `routers/auth.py`, `contact.py` | pendiente |
 | S14 | El `state` de Google no está ligado al navegador (sin cookie/nonce): CSRF de login posible | `routers/auth.py` | pendiente |
 | S15 | Subidas leídas enteras en memoria y sin límite propio (`/projects/{id}/file`, MIDI); hoy solo las acota el edge (25 MB) | `routers/projects.py` | pendiente |
 | S16 | Los contenedores corren como root | `apps/api/Dockerfile` | pendiente (ojo a los permisos de los volúmenes existentes) |
-| S17 | No hay registro de auditoría de acciones de admin (cambios de rol, borrados, invitaciones) | — | pendiente — M2 |
+| S17 | No hay registro de auditoría de acciones de admin (cambios de rol, borrados, invitaciones) | `app/audit.py` | **hecho** (M2): roles, borrados, invitaciones, cierres de sesión, tokens y conexiones OAuth; se ve en el panel de admin y se guarda un año |
 | S18 | Sin borrado de cuenta por el propio usuario ni exportación de sus datos | — | decidir (RGPD si se abre a terceros) |
 
 ### 4.2 Integridad de datos
@@ -397,14 +397,21 @@ desplegar**. Uso y medidas en [MCP.md](MCP.md).
       contra `https://mu6.es/mcp` (`claude mcp add --transport http musix
       https://mu6.es/mcp --header "Authorization: Bearer …"`).
 
-**M2 — OAuth y aplicaciones conectadas**
-- [ ] Metadatos, `/authorize` con consentimiento, `/token`, `/revoke`, CIMD (y DCR si
-      algún cliente objetivo lo necesita).
-- [ ] Tokens `mcp` con `aud` y scopes; refresh con rotación.
-- [ ] Página "Aplicaciones conectadas".
-- [ ] De paso: sesión web revocable (S11) y auditoría de admin (S17).
-- Hecho cuando: Musix se añade como conector personalizado en Claude.ai y en ChatGPT, y
-  revocar el acceso desde Ajustes corta la conexión al instante.
+**M2 — OAuth y aplicaciones conectadas** — **hecha en `dev` el 6 dic 2026, sin
+desplegar**. Detalle en [MCP.md](MCP.md#oauth-cómo-funciona).
+- [x] Metadatos (RFC 8414), consentimiento en `/oauth/authorize`, `/token`, `/revoke`,
+      CIMD y DCR (Claude Code lo necesita). El `authorize_endpoint` es una página de la
+      web, no de la API: así reutiliza el login (contraseña o Google) tal cual.
+- [x] Tokens `mcp` con `aud`, `iss` y scopes; refresh opaco con rotación y detección de
+      reutilización; `iss` en la respuesta de autorización (RFC 9207).
+- [x] "Aplicaciones conectadas" en Ajustes; el admin ve y revoca tokens y conexiones de
+      cualquier usuario.
+- [x] Sesión web revocable (S11) y auditoría de admin (S17).
+- Verificado en local: el cliente oficial del SDK de MCP descubre, se registra, obtiene
+  el consentimiento, canjea con PKCE, refresca solo al caducar el token y pierde el
+  acceso al desconectarlo; y la pantalla de consentimiento en Chrome (13 comprobaciones).
+- [ ] Pendiente para darla por cerrada: desplegar y añadir Musix como conector
+      personalizado en Claude.ai y en ChatGPT.
 
 **M3 — Escritura**
 - [ ] `apply_score_ops` con respuesta acotada; `write_bars` desde alphaTex.

@@ -4,16 +4,35 @@ Musix expone un servidor [MCP](https://modelcontextprotocol.io) para que un clie
 (Claude Code y otros compatibles) trabaje con los proyectos de un usuario. Musix no hace
 inferencia: el modelo lo pone el cliente; aquí solo hay herramientas.
 
-- **Estado:** fase M1 — solo lectura, con token personal, solo administradores.
-  El plan completo (OAuth, escritura, audio) está en
-  [PLAN-MEJORAS-Y-MCP.md](PLAN-MEJORAS-Y-MCP.md), sección 6.
+- **Estado:** fases M1 y M2 — solo lectura, solo administradores. Se entra con OAuth
+  (conectores de Claude, ChatGPT…) o con un token personal. El plan completo
+  (escritura, audio) está en [PLAN-MEJORAS-Y-MCP.md](PLAN-MEJORAS-Y-MCP.md), sección 6.
 - **Endpoint:** `https://mu6.es/mcp` (Streamable HTTP, sin estado, respuestas JSON).
 - **Código:** [`apps/api/app/mcp_server.py`](../apps/api/app/mcp_server.py) (servidor y
-  herramientas), [`apps/api/app/routers/tokens.py`](../apps/api/app/routers/tokens.py)
-  (tokens) y [`apps/score-engine/src/read.mjs`](../apps/score-engine/src/read.mjs)
-  (lectura por rangos).
+  herramientas), [`apps/api/app/services/oauth.py`](../apps/api/app/services/oauth.py) y
+  [`routers/oauth.py`](../apps/api/app/routers/oauth.py) (OAuth),
+  [`routers/tokens.py`](../apps/api/app/routers/tokens.py) (tokens personales) y
+  [`apps/score-engine/src/read.mjs`](../apps/score-engine/src/read.mjs) (lectura por rangos).
 
 ## Conectar un cliente
+
+### Con OAuth (recomendado)
+
+El cliente solo necesita la URL `https://mu6.es/mcp`. Al conectarlo abre el navegador en
+Musix, el usuario inicia sesión (si no la tenía) y pulsa *Permitir*.
+
+- **Claude (web o escritorio):** *Ajustes → Conectores → Añadir conector personalizado*,
+  URL `https://mu6.es/mcp`.
+- **ChatGPT:** conector personalizado (modo desarrollador) con la misma URL.
+- **Claude Code:** `claude mcp add --transport http musix https://mu6.es/mcp` y luego
+  `/mcp` dentro de Claude Code para autenticarse.
+
+Las aplicaciones autorizadas aparecen en **Ajustes → Aplicaciones conectadas**;
+*Desconectar* les quita el acceso al instante.
+
+### Con token personal
+
+Para scripts, o clientes sin OAuth:
 
 1. En la web, **Ajustes → Conexión MCP**: pon un nombre, elige la caducidad y pulsa
    *Crear token*. El token (`mu6_pat_…`) se muestra una sola vez.
@@ -28,6 +47,38 @@ inferencia: el modelo lo pone el cliente; aquí solo hay herramientas.
 
 Un token personal solo sirve para `/mcp`; la API REST (`/api/*`) lo rechaza. En la base
 de datos se guarda su hash, nunca el secreto. Máximo 10 tokens vivos por usuario.
+
+## OAuth: cómo funciona
+
+Musix es su propio servidor de autorización (OAuth 2.1). Los usuarios ya existen; no hay
+proveedor de identidad externo.
+
+| Pieza | Dónde | Detalle |
+|---|---|---|
+| Metadatos del recurso | `/.well-known/oauth-protected-resource/mcp` | RFC 9728. `/mcp` sin token responde 401 apuntando aquí |
+| Metadatos del servidor | `/.well-known/oauth-authorization-server` | RFC 8414. `issuer` = `https://mu6.es` (sin barra final: los clientes lo comparan como texto) |
+| Autorización | `/oauth/authorize` (la web) | Pide login si hace falta y muestra el consentimiento. Valida y emite el código la API (`/api/oauth/authorize`) |
+| Token | `POST /api/oauth/token` | `authorization_code` con PKCE S256 obligatorio, y `refresh_token` |
+| Revocación | `POST /api/oauth/revoke` | RFC 7009 |
+| Registro dinámico | `POST /api/oauth/register` | RFC 7591, para clientes sin documento de metadatos (Claude Code). `OAUTH_ALLOW_DCR=false` lo apaga |
+| Clientes por URL | — | *Client ID Metadata Documents*: el `client_id` es una URL https con los metadatos del cliente. Se descarga (solo IPs públicas, sin redirecciones, 10 KB, 5 s) y se cachea 5 min |
+
+- **Redirecciones:** comparación exacta con las registradas, salvo el puerto en
+  `http://localhost` / `127.0.0.1` (apps nativas, RFC 8252). Si el cliente o la
+  `redirect_uri` no cuadran, el error se muestra en pantalla y no se redirige a nadie.
+- **Tokens de acceso:** JWT de `OAUTH_ACCESS_TOKEN_MINUTES` (60) con `typ=mcp`,
+  `aud=https://mu6.es/mcp` y el id de la conexión. `/mcp` comprueba en cada petición que
+  la conexión sigue viva y que el usuario conserva el rol.
+- **Refresh tokens:** opacos, guardados como hash, válidos `OAUTH_REFRESH_TOKEN_DAYS`
+  (30) y rotados en cada uso. Si vuelve a aparecer uno ya usado (pasados 10 s, para no
+  confundir reintentos con un robo), se revoca la conexión entera.
+- **Una conexión por usuario y cliente:** reautorizar el mismo cliente la reutiliza.
+- **Permisos (scopes):** de momento solo `projects:read`. Los que no existen (p. ej.
+  `offline_access`) se ignoran.
+- **Auditoría:** autorizar, desconectar y revocar quedan en el registro del panel de admin.
+- **CORS:** no se sirve CORS en estos endpoints. Los clientes conocidos (Claude, ChatGPT,
+  Claude Code) los llaman desde servidor o desde un proceso local; un cliente que corra en
+  una página web de otro dominio (p. ej. MCP Inspector en el navegador) no podrá.
 
 ## Quién puede usarlo
 
@@ -108,16 +159,14 @@ curl -s https://mu6.es/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 ```
 
-Los tests están en [`apps/api/tests/test_mcp.py`](../apps/api/tests/test_mcp.py) y el
-autotest de la lectura por rangos en `apps/score-engine` (`npm run selftest`).
+Los tests están en [`apps/api/tests/test_mcp.py`](../apps/api/tests/test_mcp.py) y
+[`test_oauth.py`](../apps/api/tests/test_oauth.py), y el autotest de la lectura por
+rangos en `apps/score-engine` (`npm run selftest`).
 
 ## Notas de implementación
 
 - El servidor usa el SDK oficial `mcp` (2.x) como servidor de recursos. Va montado en la
   app FastAPI y arranca en su *lifespan*; no es un proceso aparte.
-- `/.well-known/oauth-protected-resource/mcp` ya se publica (RFC 9728) y anuncia a Musix
-  como servidor de autorización, pero **ese servidor OAuth aún no existe** (fase M2): un
-  cliente que intente el flujo OAuth en vez de mandar el token fallará.
 - La comprobación de `Host` del SDK (anti DNS-rebinding) está desactivada: está pensada
   para servidores en localhost y aquí toda petición exige un token explícito.
 - Los mensajes de las herramientas van en inglés (los leen modelos); los errores del

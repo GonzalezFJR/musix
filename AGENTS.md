@@ -67,6 +67,8 @@ Desde fuera (edge real):
 curl -s https://mu6.es/api/health
 # Servidor MCP: sin token debe responder 401 con cabecera WWW-Authenticate
 curl -si -X POST https://mu6.es/mcp -H 'Content-Type: application/json' -d '{}' | head -8
+# OAuth: issuer exactamente "https://mu6.es" (sin barra final)
+curl -s https://mu6.es/.well-known/oauth-authorization-server | head -c 300
 ```
 Login admin (sin exponer credenciales):
 ```bash
@@ -92,10 +94,16 @@ Logs: `docker compose -f docker-compose.prod.yml logs -f api`
   (por defecto `admin`). El resto de cuentas —y quien entra sin cuenta en `/try`— usa
   solo lo que corre en el navegador; las cuentas además guardan proyectos y carpetas.
 - **Servidor MCP** (`https://mu6.es/mcp`, ver `docs/MCP.md`): clientes de IA que leen los
-  proyectos del usuario con un **token personal** creado en *Ajustes → Conexión MCP*.
+  proyectos del usuario. Entran por **OAuth** (Musix es su propio servidor de
+  autorización; el consentimiento está en `/oauth/authorize`) o con un **token personal**
+  creado en *Ajustes → Conexión MCP*. `PUBLIC_BASE_URL` es el `issuer` de OAuth: si
+  cambia, los clientes conectados tendrán que reconectarse.
   Solo `MCP_ROLES` (por defecto `admin`); `MCP_ENABLED=false` lo apaga. Lo sirve el
   propio contenedor `api`; Caddy le enruta `/mcp` y `/.well-known/oauth-*`. El nginx de
   la EC2 debe dejar pasar esas rutas a minibox igual que `/api`.
+- **Sesiones web revocables**: cada JWT lleva la `session_version` del usuario. Cambiar la
+  contraseña o el rol, o "cerrar sesión en los demás dispositivos", las invalida.
+- **Auditoría**: las acciones de admin y de seguridad se ven en `/adminpanel` → *Auditoría*.
 - La regla vive en `apps/api/app/access.py` + `deps.py` (`ExperimentalUser`,
   `SuperAdminUser`, `McpUser`). El frontend solo oculta lo vetado; quien manda es el
   backend (403).

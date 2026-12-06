@@ -51,8 +51,9 @@ de servidor son modestos (un VPS de 2 vCPU / 4 GB RAM basta para el MVP).
   `ADMIN_USERNAME`/`ADMIN_PASSWORD`.
 - **Editor sin cuenta** (`/try`): abre, edita, reproduce y exporta enteramente en el
   navegador; el borrador se guarda en IndexedDB y nada llega al servidor.
-- **Servidor MCP** (experimental, solo admins): un cliente de IA como Claude Code lee
-  tus proyectos y partituras con un token personal creado en **Ajustes**. Ver
+- **Servidor MCP** (experimental, solo admins): un cliente de IA (Claude, ChatGPT,
+  Claude Code…) lee tus proyectos y partituras. Se conecta por OAuth con la URL
+  `https://mu6.es/mcp`, o con un token personal creado en **Ajustes**. Ver
   [docs/MCP.md](docs/MCP.md).
 - **Temas:** claro / normal / oscuro (el oscuro lleva también la partitura a fondo oscuro);
   se elige en **Ajustes** y se guarda en el perfil.
