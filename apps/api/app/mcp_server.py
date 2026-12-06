@@ -366,9 +366,25 @@ DESTRUCTIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempote
 
 
 # ── Servidor y herramientas ──────────────────────────────────────
+class MusixServer(MCPServer):
+    """El catálogo depende de los permisos del token: sin `audio:run` (cuentas
+    `standard`) no se listan las herramientas de audio. Llamarlas igualmente da
+    error en `_call`; esto solo evita gastar contexto del cliente en ellas."""
+
+    async def list_tools(self):
+        from .mcp_files import AUDIO_TOOLS
+
+        tools = await super().list_tools()
+        access = get_access_token()
+        if (access is not None and access.claims and SCOPE_AUDIO_RUN in (access.scopes or [])
+                and has_experimental_access(User(**access.claims["user"]))):
+            return tools
+        return [t for t in tools if t.name not in AUDIO_TOOLS]
+
+
 def build_server() -> MCPServer:
     base = settings.public_base_url.rstrip("/")
-    server = MCPServer(
+    server = MusixServer(
         "Musix",
         title="Musix",
         instructions=INSTRUCTIONS,

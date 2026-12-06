@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, Form, HTTPException, Response, UploadFile, status
 
 from ..config import get_settings
-from ..deps import CurrentUser, ExperimentalUser, Repos
+from ..deps import CurrentUser, Repos
 from ..models import Project, utcnow
 from ..schemas import (
     ProjectCreate,
@@ -22,6 +22,7 @@ from ..schemas import (
 )
 from ..services import importer, score_engine, score_store
 from ..services.limits import MB, read_capped
+from ..services.ratelimit import check_score_engine_quota
 from ..storage import get_storage, original_key
 
 logger = logging.getLogger(__name__)
@@ -176,13 +177,14 @@ def build_project_from_midi(
 
 @router.post("/from-midi", response_model=ProjectRead, status_code=status.HTTP_201_CREATED)
 async def create_project_from_midi(
-    user: ExperimentalUser,
+    user: CurrentUser,
     repos: Repos,
     file: UploadFile,
     title: str = Form(""),
     folder_id: str | None = Form(None),
 ) -> ProjectRead:
     """Crea un proyecto a partir de un fichero MIDI subido."""
+    check_score_engine_quota(user.id)
     ext = Path(file.filename or "").suffix.lower()
     if ext not in (".mid", ".midi"):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Sube un fichero .mid/.midi")

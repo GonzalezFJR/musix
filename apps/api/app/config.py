@@ -37,13 +37,16 @@ class Settings(BaseSettings):
     superadmin_emails: str = ""
     # Caducidad de las invitaciones.
     invitation_ttl_days: int = 14
-    # Roles con acceso a las funciones EXPERIMENTALES de backend (render MP3,
-    # Audio Lab, Score API, conversión MIDI). Coma-separados.
+    # Roles con acceso a lo PESADO del backend, todo lo que procesa audio: render
+    # MP3, instrumentos SFZ, Audio Lab y el permiso MCP `audio:run`. Coma-separados.
+    # Lo ligero (partituras: Score API, MIDI→proyecto, MCP sin audio) es de todos.
     experimental_roles: str = "admin"
     # ── Servidor MCP (`/mcp`) ─────────────────────────────────────
-    # Roles que pueden conectar clientes MCP con un token personal. Coma-separados.
+    # Roles que pueden conectar clientes MCP (OAuth o token personal). Coma-separados.
+    # Lo que puede hacer cada uno lo marcan sus permisos: `audio:run` solo para
+    # EXPERIMENTAL_ROLES.
     mcp_enabled: bool = True
-    mcp_roles: str = "admin"
+    mcp_roles: str = "admin,standard,pro"
     # Límite de llamadas a herramientas por usuario y minuto.
     mcp_calls_per_minute: int = 60
     # Tokens personales vivos por usuario, y días que se conserva el registro.

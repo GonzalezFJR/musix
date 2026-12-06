@@ -316,7 +316,10 @@ def test_client_documents_are_only_fetched_from_public_addresses():
 
 
 # ── Permisos ─────────────────────────────────────────────────────
-def test_users_without_mcp_access_cannot_connect(client, admin_headers, user_headers):
+def test_users_without_mcp_access_cannot_connect(client, admin_headers, user_headers, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "mcp_roles", "admin")
     cid = register(client)["client_id"]
     _, challenge = pkce()
     info = client.get("/api/oauth/authorize/info", params=auth_params(cid, challenge), headers=user_headers).json()
@@ -326,7 +329,10 @@ def test_users_without_mcp_access_cannot_connect(client, admin_headers, user_hea
     assert resp.status_code == 403
 
 
-def test_demotion_cuts_oauth_access(client, admin_headers, repos):
+def test_demotion_cuts_oauth_access(client, admin_headers, repos, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "mcp_roles", "admin")
     other = accept(client, invite(client, admin_headers, "conecta@example.com", role="admin"))
     cid, tokens = connect(client, other)
     assert mcp(client, tokens["access_token"]).status_code == 200

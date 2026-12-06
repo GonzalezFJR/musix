@@ -112,7 +112,7 @@ export default function OAuthAuthorizePage() {
 
         {!info.allowed && (
           <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-200">
-            El acceso por MCP es experimental: de momento solo está disponible para administradores.
+            Tu cuenta no tiene acceso por MCP. Si crees que debería, pídeselo al administrador de Musix.
           </p>
         )}
         {error && <p className="text-red-300">{error}</p>}

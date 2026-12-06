@@ -105,6 +105,14 @@ def _job_view(c, job: AudioJob, *, full: bool = True) -> dict:
     return out
 
 
+# Herramientas que exigen `audio:run`: no aparecen en el catálogo de quien no lo tiene
+# (cuentas `standard`), así su cliente no carga descripciones que no puede usar.
+AUDIO_TOOLS = frozenset({
+    "list_audio_engines", "start_audio_job", "get_audio_job", "list_audio_jobs",
+    "audio_job_to_project", "list_render_instruments", "render_audio",
+})
+
+
 def register(server: MCPServer) -> None:
     # ── Importar ─────────────────────────────────────────────────
     @server.tool(

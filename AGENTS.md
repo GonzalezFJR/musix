@@ -103,12 +103,16 @@ Logs: `docker compose -f docker-compose.prod.yml logs -f api`
   degrada o invita admins. Puede entrar con Google sin invitación (la cuenta se crea).
 - **Roles**: `admin`, `standard` (por defecto), `pro` (reservado; hoy = `standard`). Los
   roles antiguos `free`/`invited` se leen como `standard`.
-- **Funciones experimentales** = todo lo que ejecuta trabajo en el backend: render MP3 e
-  instrumentos SFZ, Audio Lab, Score API y MIDI→proyecto (y, en el MCP, el permiso
-  `audio:run`). Trabajos de audio por usuario: `AUDIO_JOBS_ACTIVE` (3) a la vez y
-  `AUDIO_JOBS_PER_DAY` (30) al día. Solo `EXPERIMENTAL_ROLES`
-  (por defecto `admin`). El resto de cuentas —y quien entra sin cuenta en `/try`— usa
-  solo lo que corre en el navegador; las cuentas además guardan proyectos y carpetas.
+- **Ligero y pesado** (decidido el 6 dic 2026; tabla completa en la sección 2 de
+  `docs/PLAN-MEJORAS-Y-MCP.md`):
+  - **Ligero, para todas las cuentas**: lo que corre en el navegador, guardar proyectos y
+    carpetas, y lo que en el servidor solo manipula partituras con el sidecar: Score API,
+    MIDI→proyecto y el MCP sin audio. La Score API y MIDI→proyecto tienen un límite de 60
+    llamadas por minuto y usuario. Quien entra sin cuenta en `/try` solo usa el navegador.
+  - **Pesado, solo `EXPERIMENTAL_ROLES`** (por defecto `admin`): todo lo que procesa audio
+    en el servidor (render MP3, instrumentos SFZ, Audio Lab y el permiso MCP `audio:run`).
+    Trabajos de audio por usuario: `AUDIO_JOBS_ACTIVE` (3) a la vez y `AUDIO_JOBS_PER_DAY`
+    (30) al día.
 - **Servidor MCP** (`https://mu6.es/mcp`, ver `docs/MCP.md`): clientes de IA que leen y
   editan los proyectos del usuario (escribir exige el permiso `projects:write` y el `etag`
   leído; cada escritura deja versión en el historial). Entran por **OAuth** (Musix es su propio servidor de
@@ -118,7 +122,8 @@ Logs: `docker compose -f docker-compose.prod.yml logs -f api`
   Los ficheros entran y salen por enlaces firmados de una hora (página pública
   `/upload/<token>` y `/api/uploads/…`, `/api/downloads/…`); el audio y el render los
   ejecuta el `audio-worker`.
-  Solo `MCP_ROLES` (por defecto `admin`); `MCP_ENABLED=false` lo apaga. Lo sirve el
+  Solo `MCP_ROLES` (por defecto todos; sin `audio:run` no se ven las herramientas de
+  audio); `MCP_ENABLED=false` lo apaga. Lo sirve el
   propio contenedor `api`; Caddy le enruta `/mcp` y `/.well-known/oauth-*`. El nginx de
   la EC2 debe dejar pasar esas rutas a minibox igual que `/api`.
 - **Límite de subida en la EC2**: 25 MB para todo el sitio, salvo `POST /api/audio/jobs`

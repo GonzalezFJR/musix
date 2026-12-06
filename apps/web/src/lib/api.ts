@@ -49,8 +49,9 @@ function jsonBody(method: string, data: unknown): RequestInit {
 
 // ── Tipos ──────────────────────────────────────────────────────
 export type Theme = "light" | "normal" | "dark";
-// admin: todo + funciones experimentales de backend. standard: cuenta normal
-// (todo lo que corre en el navegador + guardar proyectos). pro: reservado.
+// admin: todo, también lo pesado del backend (audio en el servidor). standard:
+// todo lo ligero (navegador, guardar, partituras en el servidor, MCP sin audio).
+// pro: reservado.
 export type Role = "admin" | "standard" | "pro";
 
 export interface User {
@@ -65,7 +66,7 @@ export interface User {
   theme: Theme;
   preferences: Record<string, unknown>;
   is_superadmin: boolean;
-  // Puede usar las funciones experimentales de backend (render MP3, Audio Lab…).
+  // Puede usar lo pesado del backend: audio en el servidor (render MP3, Audio Lab…).
   experimental: boolean;
   // Puede conectar clientes MCP (y crear tokens personales para ello).
   mcp: boolean;

@@ -19,7 +19,7 @@ import json
 
 from fastapi import APIRouter, HTTPException, status
 
-from ..deps import ExperimentalUser, Repos
+from ..deps import CurrentUser, Repos
 from ..models import Project, utcnow
 from ..schemas import (
     ScoreNewRequest,
@@ -29,6 +29,7 @@ from ..schemas import (
 )
 from ..services import score_engine as se
 from ..services import score_store
+from ..services.ratelimit import check_score_engine_quota
 
 router = APIRouter(prefix="/api/score", tags=["score"])
 
@@ -65,20 +66,21 @@ def _engine_call(fn, *args, **kwargs):
 
 
 @router.get("/ops")
-def list_ops(user: ExperimentalUser) -> dict:
+def list_ops(user: CurrentUser) -> dict:
     """Lista de operaciones soportadas (útil para descubrir la API / tools de LLM)."""
     data = _engine_call(se._run, "ops", {})  # noqa: SLF001 — uso interno controlado
     return {"ops": data.get("ops", [])}
 
 
 @router.get("/health")
-def health(user: ExperimentalUser) -> dict:
+def health(user: CurrentUser) -> dict:
     return {"available": se.available()}
 
 
 @router.get("/{project_id}", response_model=ScoreReadResponse)
-def get_score(project_id: str, user: ExperimentalUser, repos: Repos) -> ScoreReadResponse:
+def get_score(project_id: str, user: CurrentUser, repos: Repos) -> ScoreReadResponse:
     """Devuelve la IR (vista de lectura) y el ETag actual de la partitura."""
+    check_score_engine_quota(user.id)
     project = _owned(project_id, user.id, repos)
     stored = score_store.load(project)
     if stored is None:
@@ -88,8 +90,9 @@ def get_score(project_id: str, user: ExperimentalUser, repos: Repos) -> ScoreRea
 
 
 @router.post("/{project_id}/new", response_model=ScoreOpsResponse, status_code=status.HTTP_201_CREATED)
-def new_score(project_id: str, data: ScoreNewRequest, user: ExperimentalUser, repos: Repos) -> ScoreOpsResponse:
+def new_score(project_id: str, data: ScoreNewRequest, user: CurrentUser, repos: Repos) -> ScoreOpsResponse:
     """Crea una partitura mínima válida en el proyecto (1 pista, 1 compás 4/4)."""
+    check_score_engine_quota(user.id)
     project = _owned(project_id, user.id, repos)
     if project.has_score and not data.force:
         raise HTTPException(status.HTTP_409_CONFLICT, "El proyecto ya tiene partitura (usa force=true)")
@@ -99,8 +102,9 @@ def new_score(project_id: str, data: ScoreNewRequest, user: ExperimentalUser, re
 
 
 @router.post("/{project_id}/ops", response_model=ScoreOpsResponse)
-def apply_ops(project_id: str, data: ScoreOpsRequest, user: ExperimentalUser, repos: Repos) -> ScoreOpsResponse:
+def apply_ops(project_id: str, data: ScoreOpsRequest, user: CurrentUser, repos: Repos) -> ScoreOpsResponse:
     """Aplica un lote atómico de operaciones de edición y persiste el resultado."""
+    check_score_engine_quota(user.id)
     project = _owned(project_id, user.id, repos)
     stored = score_store.load(project)
     current_etag = stored.etag if stored is not None else None

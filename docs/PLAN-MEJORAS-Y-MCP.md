@@ -487,8 +487,9 @@ Cada fase se despliega y se usa antes de empezar la siguiente.
 - [ ] Pendiente para darla por cerrada: repetirlo con un cliente real (Claude.ai/ChatGPT).
 
 **M5 — Apertura y extras**
-- [ ] Abrir a `standard` todo lo ligero (sección 2): lectura, escritura, ficheros de
-      partitura y visor; nada de audio.
+- [x] Abrir a `standard` todo lo ligero (sección 2): lectura, escritura, ficheros de
+      partitura y visor; nada de audio. `MCP_ROLES` por defecto incluye `standard` y `pro`;
+      sin `audio:run` el catálogo esconde las 7 herramientas de audio.
 - [ ] Visor de la partitura embebido en el chat (extensión MCP Apps), con reproducción en
       el navegador.
 - [ ] Extensión de *tasks* para los trabajos largos, si los clientes objetivo la soportan.

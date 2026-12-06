@@ -84,8 +84,8 @@ users/{user_id}/projects/{project_id}/original{ext}`}</pre>
       </Section>
 
       <Section title="Roles de usuario">
-        <Row k="admin" v="Acceso total: panel de admin, esta vista /docs y las funciones experimentales de backend (render MP3, instrumentos SFZ, Audio Lab, Score API, MIDI→proyecto)." />
-        <Row k="standard" v="Cuenta normal (rol por defecto al aceptar una invitación): todo lo que corre en el navegador + guardar proyectos y carpetas." />
+        <Row k="admin" v="Acceso total: panel de admin, esta vista /docs y lo pesado del backend, todo lo que procesa audio (render MP3, instrumentos SFZ, Audio Lab, permiso MCP audio:run)." />
+        <Row k="standard" v="Cuenta normal (rol por defecto al aceptar una invitación): todo lo ligero. Lo que corre en el navegador, guardar proyectos y carpetas, Score API, MIDI→proyecto y el MCP sin audio (leer, editar, importar y exportar partituras)." />
         <Row k="pro" v="Reservado para cuentas de pago. Hoy, mismos permisos que standard." />
         <Row k="sin cuenta" v="Editor de prueba en /try: todo en el navegador, borrador en IndexedDB, nada llega al servidor." />
         <p className="mt-1 text-slate-400">

@@ -64,6 +64,9 @@ def _clean_state(monkeypatch):
     auth_router.forgot_limiter_email.reset()
     auth_router.forgot_limiter_ip.reset()
     contact_router.contact_limiter.reset()
+    from app.services.ratelimit import score_engine_limiter
+
+    score_engine_limiter.reset()
     monkeypatch.setattr(auth_router, "verify_turnstile", lambda *a, **k: True)
     monkeypatch.setattr(contact_router, "verify_turnstile", lambda *a, **k: True)
     yield

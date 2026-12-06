@@ -5,7 +5,7 @@ Musix expone un servidor [MCP](https://modelcontextprotocol.io) para que un clie
 inferencia: el modelo lo pone el cliente; aquí solo hay herramientas.
 
 - **Estado:** fases M1 (lectura), M2 (OAuth), M3 (escritura con historial) y M4
-  (ficheros y audio), solo administradores. Se entra con OAuth (conectores de Claude,
+  (ficheros y audio). Abierto a todas las cuentas; el audio, solo a administradores. Se entra con OAuth (conectores de Claude,
   ChatGPT…) o con un token personal. El plan está en
   [PLAN-MEJORAS-Y-MCP.md](PLAN-MEJORAS-Y-MCP.md), sección 6.
 - **Endpoint:** `https://mu6.es/mcp` (Streamable HTTP, sin estado, respuestas JSON).
@@ -97,9 +97,18 @@ proveedor de identidad externo.
 
 ## Quién puede usarlo
 
-Los roles de `MCP_ROLES` (por defecto `admin`). Se comprueba en **cada petición** con el
-rol actual: degradar a un usuario o borrarlo corta su acceso aunque el token siga vivo.
-`MCP_ENABLED=false` apaga el servidor entero.
+Los roles de `MCP_ROLES` (por defecto todos: `admin`, `standard`, `pro`). Se comprueba en
+**cada petición** con el rol actual: quitar el rol de la lista, degradar a un usuario o
+borrarlo corta su acceso aunque el token siga vivo. `MCP_ENABLED=false` apaga el servidor
+entero.
+
+Lo que puede hacer cada uno lo marcan sus permisos. `projects:read` y `projects:write` son
+para todos: leer, editar, importar y exportar partituras solo ocupa el sidecar unos
+milisegundos. **`audio:run`** (transcribir, analizar, renderizar MP3, subir audio) solo se
+concede a los roles de `EXPERIMENTAL_ROLES` (por defecto `admin`), porque procesa audio en
+la CPU de minibox. Sin ese permiso las herramientas de audio **no aparecen** en el
+catálogo (18 herramientas en vez de 25), y llamarlas da error; si a alguien le quitan el
+rol, su token deja de verlas aunque conserve el permiso.
 
 ## Herramientas
 

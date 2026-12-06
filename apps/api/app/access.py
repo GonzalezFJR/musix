@@ -4,10 +4,12 @@ Centralizado aquí para que routers, deps y esquemas usen la misma regla.
 
   • Superadmin: admin cuyo email está en SUPERADMIN_EMAILS (o es ADMIN_USERNAME).
     No se puede degradar ni borrar y es el único que nombra/quita admins.
-  • Funciones experimentales (todo lo que ejecuta trabajo en el backend: render
-    MP3, Audio Lab, Score API, conversión MIDI): solo roles de EXPERIMENTAL_ROLES
-    (por defecto, `admin`). El resto de usuarios usa lo que corre en el navegador.
-  • Servidor MCP: roles de MCP_ROLES (por defecto, `admin`). Se comprueba en cada
+  • Lo pesado, todo lo que procesa audio en el servidor (render MP3, instrumentos
+    SFZ, Audio Lab, permiso MCP `audio:run`): solo roles de EXPERIMENTAL_ROLES
+    (por defecto, `admin`). minibox es CPU.
+  • Lo ligero, todo lo que solo manipula partituras (Score API, MIDI→proyecto,
+    importar y exportar, el MCP sin audio): cualquier cuenta.
+  • Servidor MCP: roles de MCP_ROLES (por defecto, todos). Se comprueba en cada
     llamada con el rol actual, así que degradar a alguien corta su acceso aunque
     su token siga vivo.
 """

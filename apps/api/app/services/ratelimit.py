@@ -60,3 +60,16 @@ class RateLimiter:
     def reset(self) -> None:
         with self._inner._lock:
             self._inner._hits.clear()
+
+
+# Llamadas REST que arrancan el sidecar de partituras (Score API, MIDI→proyecto):
+# están abiertas a todas las cuentas y cada una es un proceso Node. El MCP tiene
+# su propio límite (MCP_CALLS_PER_MINUTE).
+score_engine_limiter = RateLimiter(60, 60)
+
+
+def check_score_engine_quota(user_id: str) -> None:
+    from fastapi import HTTPException
+
+    if not score_engine_limiter.allow(user_id):
+        raise HTTPException(429, "Demasiadas operaciones de partitura seguidas. Espera un minuto.")

@@ -85,8 +85,8 @@ export default function McpTokensSection() {
         Conexión MCP <span className="ml-1 text-xs font-normal text-slate-400">experimental</span>
       </h2>
       <p className="mb-4 text-sm text-slate-400">
-        Conecta un cliente de IA (Claude Code y otros compatibles con MCP) para que lea y, si lo permites,
-        edite tus proyectos y partituras. Cada cambio que haga queda en el historial de versiones del
+        Conecta un cliente de IA (Claude, ChatGPT y otros compatibles con MCP) para que lea y, si lo
+        permites, edite tus proyectos y partituras, y los importe o exporte. Cada cambio que haga queda en el historial de versiones del
         proyecto y se puede deshacer. Crea un token por cliente; puedes revocarlos cuando quieras.
       </p>
 

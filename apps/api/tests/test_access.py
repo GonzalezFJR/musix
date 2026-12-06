@@ -174,32 +174,51 @@ def test_legacy_roles_map_to_standard():
 
 
 # ── Funciones experimentales (backend) ───────────────────────────
+# Lo pesado (audio en el servidor): solo admins. Lo ligero (partituras): todos.
 EXPERIMENTAL_GETS = (
     "/api/audio/engines",
     "/api/audio/jobs",
-    "/api/score/ops",
-    "/api/score/health",
     "/api/instruments",
 )
+LIGHT_GETS = ("/api/score/ops", "/api/score/health")
 
 
-def test_backend_features_are_admin_only(client, user_headers, admin_headers):
+def test_server_audio_is_admin_only(client, user_headers, admin_headers):
     for path in EXPERIMENTAL_GETS:
         assert client.get(path).status_code == 401, path
         assert client.get(path, headers=user_headers).status_code == 403, path
-    for path in ("/api/audio/engines", "/api/audio/jobs", "/api/instruments", "/api/score/health"):
         assert client.get(path, headers=admin_headers).status_code == 200, path
-
-    project = client.post("/api/projects", json={"title": "T"}, headers=user_headers).json()
     posts = {
-        f"/api/score/{project['id']}/ops": {"json": {"ops": []}},
-        f"/api/score/{project['id']}/new": {"json": {}},
-        "/api/projects/from-midi": {"files": {"file": ("a.mid", b"MThd", "audio/midi")}},
         "/api/render/jobs": {"data": {"instruments": "[]"}},
         "/api/audio/jobs": {"data": {"kind": "analysis", "engine": "probe"}},
     }
     for path, kwargs in posts.items():
         assert client.post(path, headers=user_headers, **kwargs).status_code == 403, path
+
+
+def test_light_score_features_are_for_every_account(client, user_headers):
+    """Score API y MIDI→proyecto solo manipulan partituras: abiertos a `standard`."""
+    for path in LIGHT_GETS:
+        assert client.get(path).status_code == 401, path
+        assert client.get(path, headers=user_headers).status_code == 200, path
+    project = client.post("/api/projects", json={"title": "T"}, headers=user_headers).json()
+    resp = client.post(f"/api/score/{project['id']}/new", json={}, headers=user_headers)
+    assert resp.status_code == 201, resp.text
+    resp = client.post(f"/api/score/{project['id']}/ops", json={"ops": [], "expected_etag": resp.json()["etag"]},
+                       headers=user_headers)
+    assert resp.status_code == 200, resp.text
+    # Un MIDI roto da 400 (no 403): la conversión está permitida.
+    bad = client.post("/api/projects/from-midi", files={"file": ("a.mid", b"MThd", "audio/midi")}, headers=user_headers)
+    assert bad.status_code == 400
+
+
+def test_score_engine_calls_are_rate_limited(client, user_headers, monkeypatch):
+    from app.services import ratelimit
+
+    monkeypatch.setattr(ratelimit, "score_engine_limiter", ratelimit.RateLimiter(2, 60))
+    project = client.post("/api/projects", json={"title": "T"}, headers=user_headers).json()
+    codes = [client.get(f"/api/score/{project['id']}", headers=user_headers).status_code for _ in range(3)]
+    assert codes[2] == 429, codes
 
 
 def test_audio_jobs_only_accept_youtube_links(client, admin_headers):

@@ -71,10 +71,40 @@ def test_tokens_are_shown_once_and_only_work_on_mcp(client, admin_headers):
     assert rpc(client, secret, "tools/list").status_code == 401  # revocado: corta al instante
 
 
-def test_standard_users_have_no_mcp_access(client, user_headers):
+@pytest.fixture
+def mcp_admin_only(monkeypatch):
+    """MCP_ROLES=admin: lo que había antes de abrirlo a `standard`."""
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "mcp_roles", "admin")
+
+
+def test_roles_outside_mcp_roles_have_no_access(client, user_headers, mcp_admin_only):
     assert client.get("/api/auth/me", headers=user_headers).json()["mcp"] is False
     assert client.post("/api/tokens", json={"name": "x"}, headers=user_headers).status_code == 403
     assert client.get("/api/tokens", headers=user_headers).status_code == 403
+
+
+def test_standard_users_get_the_mcp_without_audio(client, user_headers):
+    """`standard`: leer, escribir, ficheros de partitura; nada de audio."""
+    from app.mcp_files import AUDIO_TOOLS
+
+    assert client.get("/api/auth/me", headers=user_headers).json()["mcp"] is True
+    created = new_token(client, user_headers, audio=True)  # pide audio: no se concede
+    assert created["scopes"] == ["projects:read", "projects:write"]
+    token = created["token"]
+    names = {t["name"] for t in rpc(client, token, "tools/list").json()["result"]["tools"]}
+    assert not names & AUDIO_TOOLS and {"read_bars", "apply_score_ops", "export_project"} <= names
+    assert len(names) == 18
+
+    ok, _ = call(client, token, "create_project", title="Mía")
+    assert ok
+    ok, text = call(client, token, "render_audio", project_id="x")
+    assert not ok
+    ok, text = call(client, token, "create_upload_link", kind="audio", engine="probe")
+    assert not ok and "audio:run" in text
+    ok, _ = call(client, token, "create_upload_link", kind="score")
+    assert ok
 
 
 def test_token_limit_per_user(client, admin_headers, monkeypatch):
@@ -101,7 +131,7 @@ def test_mcp_requires_a_personal_token(client, admin_headers):
     assert rpc(client, "mu6_pat_no-existe", "tools/list").status_code == 401
 
 
-def test_access_follows_the_current_role(client, admin_headers, repos):
+def test_access_follows_the_current_role(client, admin_headers, repos, mcp_admin_only):
     """Degradar a un admin corta su MCP aunque el token siga vivo."""
     other = accept(client, invite(client, admin_headers, "otro-admin@example.com", role="admin"))
     secret = new_token(client, other)["token"]
@@ -129,7 +159,7 @@ def test_expired_tokens_are_rejected(client, admin_headers, repos):
 
 # ── Herramientas ─────────────────────────────────────────────────
 def test_initialize_and_tool_catalogue(client, admin_headers):
-    secret = new_token(client, admin_headers)["token"]
+    secret = new_token(client, admin_headers, audio=True)["token"]  # catálogo completo
     init = rpc(
         client,
         secret,
