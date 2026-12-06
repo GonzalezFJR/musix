@@ -14,11 +14,10 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile, status
 
 from ..audio.engines import engine_ids, get_engine, list_engines
-from ..audio.runner import run_job
 from ..deps import ExperimentalUser, Repos
 from ..models import AudioJob, utcnow
 from ..schemas import AudioEngineInfo, AudioJobList, AudioJobRead
-from ..services import audio_jobs
+from ..services import audio_jobs, transfer
 from ..services.limits import read_capped
 from ..storage import audio_input_key, audio_prefix, get_storage
 
@@ -106,17 +105,6 @@ def get_job(job_id: str, user: ExperimentalUser, repos: Repos) -> AudioJobRead:
     return _to_read(_owned(job_id, user.id, repos))
 
 
-@router.post("/jobs/{job_id}/run", response_model=AudioJobRead)
-def run_now(job_id: str, user: ExperimentalUser, repos: Repos) -> AudioJobRead:
-    """Ejecuta el job de forma síncrona (útil en dev sin worker, y en tests)."""
-    job = _owned(job_id, user.id, repos)
-    if job.status == "running":
-        raise HTTPException(status.HTTP_409_CONFLICT, "El job ya se está ejecutando")
-    if job.status == "done":
-        return _to_read(job)
-    return _to_read(run_job(job, repos))
-
-
 @router.get("/jobs/{job_id}/outputs/{name}")
 def download_output(job_id: str, name: str, user: ExperimentalUser, repos: Repos) -> Response:
     job = _owned(job_id, user.id, repos)
@@ -130,7 +118,7 @@ def download_output(job_id: str, name: str, user: ExperimentalUser, repos: Repos
     return Response(
         content=data,
         media_type="application/octet-stream",
-        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+        headers={"Content-Disposition": transfer.content_disposition(name)},
     )
 
 

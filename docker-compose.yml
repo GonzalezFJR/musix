@@ -16,7 +16,7 @@ services:
       # ── DynamoDB (single-table) ──
       DYNAMODB_TABLE: ${DYNAMODB_TABLE:-musix}
       DYNAMODB_ENDPOINT_URL: ${DYNAMODB_ENDPOINT_URL:-http://dynamodb:8000}
-      AWS_REGION: ${AWS_REGION:-eu-west-1}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
       AWS_ACCESS_KEY: ${AWS_ACCESS_KEY:-local}
       AWS_SECRET_KEY: ${AWS_SECRET_KEY:-local}
       # ── Almacenamiento (S3 canónico + caché local) ──

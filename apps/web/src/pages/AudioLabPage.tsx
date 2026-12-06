@@ -60,10 +60,6 @@ function OutputItem({ job, name, kind }: { job: AudioJob; name: string; kind: st
 function JobCard({ job, onChanged }: { job: AudioJob; onChanged: () => void }) {
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
-  async function run() {
-    setBusy(true);
-    try { await api.runAudioJob(job.id); onChanged(); } finally { setBusy(false); }
-  }
   async function remove() {
     setBusy(true);
     try { await api.deleteAudioJob(job.id); onChanged(); } finally { setBusy(false); }
@@ -83,11 +79,6 @@ function JobCard({ job, onChanged }: { job: AudioJob; onChanged: () => void }) {
         <span className="text-xs text-slate-400">· {job.engine}</span>
         <StatusBadge status={job.status} />
         <div className="ml-auto flex gap-2">
-          {job.status === "queued" && (
-            <button onClick={run} disabled={busy} className="text-xs text-emerald-400 hover:underline">
-              ejecutar ahora
-            </button>
-          )}
           <button onClick={remove} disabled={busy} className="text-xs text-rose-400 hover:underline">
             borrar
           </button>

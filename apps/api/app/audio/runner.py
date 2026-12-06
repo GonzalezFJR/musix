@@ -6,9 +6,11 @@ idempotente respecto al estado: deja el job en `done` o `error`.
 
 from __future__ import annotations
 
+import io
 import logging
 import os
 import tempfile
+import zipfile
 from pathlib import Path
 
 from ..models import AudioJob, utcnow
@@ -72,10 +74,19 @@ def _run_render(job: AudioJob, repos) -> AudioJob:
     params = job.params or {}
     try:
         raw = get_storage().get(job.source_ref)
-        midis = score_engine.track_midis(raw, params.get("tracks") or None)
-        instruments = params.get("instruments") or {}
-        tracks = [(m["data"], instruments.get(str(m["track"])) or {"engine": "sf2"}) for m in midis]
-        audio, attributions = render_mp3(tracks, bitrate=params.get("bitrate", "192k"))
+        if job.source_kind == "midis":
+            # Pedido desde la web: un MIDI por pista ya generado en el navegador.
+            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                specs = params.get("specs") or []
+                midis = [{"track": i, "name": f"Pista {i + 1}", "data": zf.read(f"t{i}.mid")}
+                         for i in range(len(specs))]
+            tracks = [(m["data"], specs[m["track"]]) for m in midis]
+        else:
+            midis = score_engine.track_midis(raw, params.get("tracks") or None)
+            instruments = params.get("instruments") or {}
+            tracks = [(m["data"], instruments.get(str(m["track"])) or {"engine": "sf2"}) for m in midis]
+        audio, attributions = render_mp3(tracks, bitrate=params.get("bitrate", "192k"),
+                                         gain=float(params.get("gain", 0.7)))
         name = f"{_safe_name(params.get('title', ''))}.mp3"
         key = audio_output_key(job.owner_id, job.id, name)
         get_storage().put(key, audio)

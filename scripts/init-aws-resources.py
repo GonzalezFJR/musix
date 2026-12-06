@@ -19,7 +19,7 @@ import sys
 import boto3
 from botocore.exceptions import ClientError
 
-REGION = os.environ.get("AWS_REGION", "eu-west-1")
+REGION = os.environ.get("AWS_REGION", "us-east-1")
 KEY = os.environ.get("AWS_ACCESS_KEY") or None
 SECRET = os.environ.get("AWS_SECRET_KEY") or None
 TABLE = os.environ.get("DYNAMODB_TABLE", "musix")

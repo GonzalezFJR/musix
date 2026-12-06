@@ -125,3 +125,12 @@ def download_url(user_id: str, *, filename: str, project_id: str = "", fmt: str 
 
 def verify_download(token: str) -> Optional[dict]:
     return _verify(token, TYP_DOWNLOAD)
+
+
+def content_disposition(filename: str) -> str:
+    """`Content-Disposition` de descarga que aguanta tildes: las cabeceras HTTP
+    son latin-1, así que va un nombre ASCII y el real en `filename*` (RFC 6266)."""
+    from urllib.parse import quote
+
+    ascii_name = filename.encode("ascii", "replace").decode().replace('"', "'").replace("?", "_")
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"

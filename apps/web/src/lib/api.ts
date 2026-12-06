@@ -294,7 +294,7 @@ export interface AudioJob {
   kind: AudioKind;
   engine: string;
   status: AudioJobStatus;
-  source_kind: "upload" | "youtube";
+  source_kind: "upload" | "youtube" | "score" | "midis";
   input_filename: string;
   params: Record<string, unknown>;
   outputs: AudioOutput[];
@@ -585,9 +585,6 @@ export const api = {
     if (input.file) form.append("file", input.file);
     if (input.youtubeUrl) form.append("youtube_url", input.youtubeUrl);
     return request<AudioJob>("/audio/jobs", { method: "POST", body: form });
-  },
-  runAudioJob(id: string) {
-    return request<AudioJob>(`/audio/jobs/${id}/run`, { method: "POST" });
   },
   deleteAudioJob(id: string) {
     return request<void>(`/audio/jobs/${id}`, { method: "DELETE" });

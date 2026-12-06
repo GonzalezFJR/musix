@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from typing import Optional
-from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request, Response, UploadFile, status
 
@@ -135,10 +134,9 @@ async def upload_raw(token: str, request: Request, repos: Repos, filename: Optio
 
 
 def _attachment(data: bytes, filename: str, mime: str) -> Response:
-    ascii_name = filename.encode("ascii", "replace").decode().replace('"', "'").replace("?", "_")
-    disposition = f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
     return Response(content=data, media_type=mime,
-                    headers={"Content-Disposition": disposition, "Cache-Control": "private, no-store"})
+                    headers={"Content-Disposition": transfer.content_disposition(filename),
+                             "Cache-Control": "private, no-store"})
 
 
 MIME = {".mp3": "audio/mpeg", ".mid": "audio/midi", ".json": "application/json", ".wav": "audio/wav",

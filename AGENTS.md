@@ -121,6 +121,8 @@ Logs: `docker compose -f docker-compose.prod.yml logs -f api`
   Solo `MCP_ROLES` (por defecto `admin`); `MCP_ENABLED=false` lo apaga. Lo sirve el
   propio contenedor `api`; Caddy le enruta `/mcp` y `/.well-known/oauth-*`. El nginx de
   la EC2 debe dejar pasar esas rutas a minibox igual que `/api`.
+- **Límite de subida en la EC2**: 25 MB para todo el sitio, salvo `POST /api/audio/jobs`
+  (Audio Lab, 105 MB), con su propio `location` en `/etc/nginx/sites-available/mu6`.
 - **Sesiones web revocables**: cada JWT lleva la `session_version` del usuario. Cambiar la
   contraseña o el rol, o "cerrar sesión en los demás dispositivos", las invalida.
 - **Auditoría**: las acciones de admin y de seguridad se ven en `/adminpanel` → *Auditoría*.
@@ -180,6 +182,12 @@ minibox sale por WiFi y la **descarga grande desde GitHub por HTTPS es lenta/ine
 - El **primer build tras este cambio tarda** (compila sfizz e instala librosa; ~1,4 GB de
   imagen). Los siguientes reutilizan capas: un cambio en `apps/api/app` solo rehace la
   última.
+- **Sin root**: `api` y `audio-worker` corren como el usuario `musix` (uid 10001). El
+  entrypoint (`apps/api/docker-entrypoint.sh`) arranca como root solo para pasar `/data`
+  y `/soundbanks` a ese usuario si hace falta, y suelta root con `setpriv`. Para entrar
+  como root a depurar: `docker compose -f docker-compose.prod.yml exec -u root api sh`.
+- El render MP3 (web y MCP) y todo el Audio Lab corren solo en el `audio-worker`; la API
+  únicamente encola. La web pide el render en `POST /api/render/jobs`.
 - Engines de audio por build-arg (en `.env` o en el entorno al construir):
   `INSTALL_AUDIO_ANALYSIS` (por defecto `true`: librosa, essentia, yt-dlp),
   `INSTALL_TRANSCRIPTION` (en producción `true`: Basic Pitch con ONNX, ~60 MB) e

@@ -259,6 +259,41 @@ def test_render_audio_runs_in_the_worker(client, admin_headers, repos, monkeypat
     assert mp3.content == b"ID3-mp3-falso" and mp3.headers["content-type"] == "audio/mpeg"
 
 
+def test_web_render_is_a_worker_job(client, admin_headers, repos, monkeypatch):
+    """La web ya no renderiza dentro de la API: encola los MIDI del navegador."""
+    from app.services import render as render_service
+
+    seen = {}
+
+    def fake_render(tracks, **kw):
+        seen["tracks"], seen["kw"] = tracks, kw
+        return b"ID3-web", ["Salamander (CC-BY)"]
+
+    monkeypatch.setattr(render_service, "render_mp3", fake_render)
+    files = [("midi", ("t0.mid", b"MThd-uno", "audio/midi")), ("midi", ("t1.mid", b"MThd-dos", "audio/midi"))]
+    resp = client.post("/api/render/jobs", headers=admin_headers, files=files,
+                       data={"instruments": json.dumps([{"engine": "sfz", "id": "piano"}]),
+                             "bitrate": "128k", "filename": "Mi canción"})
+    assert resp.status_code == 202, resp.text
+    job = resp.json()
+    assert job["kind"] == "render" and job["status"] == "queued" and job["source_kind"] == "midis"
+
+    user_id = client.get("/api/auth/me", headers=admin_headers).json()["id"]
+    run_job(repos.jobs.get_owned(job["id"], user_id), repos)
+    done = client.get(f"/api/audio/jobs/{job['id']}", headers=admin_headers).json()
+    assert done["status"] == "done", done
+    # Cada MIDI con su instrumento; los que no traen, SF2 por defecto.
+    assert seen["tracks"] == [(b"MThd-uno", {"engine": "sfz", "id": "piano"}), (b"MThd-dos", {"engine": "sf2"})]
+    assert seen["kw"]["bitrate"] == "128k"
+    name = done["outputs"][0]["name"]
+    assert name == "Mi canción.mp3" or name.endswith(".mp3")
+    mp3 = client.get(f"/api/audio/jobs/{job['id']}/outputs/{name}", headers=admin_headers)
+    assert mp3.content == b"ID3-web"
+
+    bad = client.post("/api/render/jobs", headers=admin_headers, files=files[:1], data={"bitrate": "1k"})
+    assert bad.status_code == 400
+
+
 def test_audio_job_quotas(client, admin_headers, monkeypatch):
     from app.config import get_settings
 

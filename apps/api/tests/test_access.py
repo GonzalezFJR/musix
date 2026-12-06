@@ -195,7 +195,7 @@ def test_backend_features_are_admin_only(client, user_headers, admin_headers):
         f"/api/score/{project['id']}/ops": {"json": {"ops": []}},
         f"/api/score/{project['id']}/new": {"json": {}},
         "/api/projects/from-midi": {"files": {"file": ("a.mid", b"MThd", "audio/midi")}},
-        "/api/render/mp3": {"data": {"instruments": "{}"}},
+        "/api/render/jobs": {"data": {"instruments": "[]"}},
         "/api/audio/jobs": {"data": {"kind": "analysis", "engine": "probe"}},
     }
     for path, kwargs in posts.items():

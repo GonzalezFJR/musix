@@ -36,15 +36,47 @@ descrito en la sección 3.
    `.env` de minibox; no se versiona). Es el único que nombra, degrada, invita o borra
    administradores, y no se le puede degradar ni borrar.
 3. **Rol por defecto: `standard`.** Es el que recibe quien acepta una invitación.
-4. **Usuarios sin cuenta y usuarios `standard`: solo lo que corre en el navegador.**
-   Nada que ejecute trabajo en el backend. Las cuentas `standard`, además, guardan sus
-   proyectos y carpetas (es almacenamiento, no cómputo; sin eso la cuenta no serviría
-   de nada). Quien no tiene cuenta usa el editor en `/try`, con borrador local.
-5. **Todo lo que corre en el backend es experimental y solo para admins:** render MP3 e
-   instrumentos SFZ, Audio Lab, Score API, MIDI→proyecto — y, cuando exista, el MCP.
+4. **Usuarios sin cuenta: solo lo que corre en el navegador**, con borrador local en `/try`.
+5. **`standard`: todo lo ligero, también por MCP** (decidido el 6 dic 2026). Ligero es lo
+   que se hace en el navegador o, en el servidor, solo manipula partituras: el sidecar
+   AlphaTab tarda milisegundos y no toca audio. **Nada de audio en el servidor**: ni MP3,
+   ni instrumentos SFZ, ni Audio Lab. Eso sigue siendo experimental y solo para admins
+   (`EXPERIMENTAL_ROLES`), porque minibox es CPU y un render o una transcripción ocupan
+   segundos o minutos de procesador.
+
+**Lo que puede hacer `standard`** (plataforma y MCP):
+
+| Ligero (`standard` y `admin`) | Dónde corre |
+|---|---|
+| Abrir, ver, editar y reproducir partituras (síntesis con el SoundFont de AlphaTab), metrónomo, bucles, velocidad | navegador |
+| Exportar PDF, GP, MuseScore, MIDI, MusicXML y `.mu6` desde el editor | navegador |
+| Guardar proyectos y carpetas, historial de versiones y papelera | almacenamiento |
+| Importar partituras (GP, MusicXML, MuseScore, MIDI, alphaTex) y MIDI→proyecto | navegador / sidecar |
+| Score API (leer y aplicar operaciones a una partitura) | sidecar |
+| **MCP**: listar, leer, crear, editar, mover y borrar proyectos y carpetas; historial y restaurar versiones; subir partituras por enlace, importarlas de una URL y exportarlas (GP, MuseScore, MIDI, alphaTex, `.mu6`) | sidecar |
+| **MCP**: visor de la partitura dentro del chat, que reproduce en el navegador | navegador del usuario |
+
+| Pesado (solo `admin`, experimental) | Por qué |
+|---|---|
+| Render MP3 e instrumentos SFZ (web y MCP `render_audio`) | FluidSynth/sfizz + ffmpeg, segundos de CPU por pista |
+| Audio Lab: análisis, transcripción, separación, audio de YouTube (web y MCP `audio:run`) | librosa, Basic Pitch, demucs: de segundos a minutos |
+| Subir audio por enlace del MCP | solo sirve para lo anterior |
+
+Topes para `standard` por MCP: los mismos que hoy (60 llamadas por minuto, subidas de
+partitura de 20 MB, descargas de URL de 25 MB, enlaces de una hora).
 
 | | Sin cuenta (`/try`) | `standard` | `admin` |
 |---|---|---|---|
+| Lo ligero de la tabla de arriba, en la web | sí (sin guardar en la nube) | sí | sí |
+| Servidor MCP (lectura, escritura, ficheros de partitura, visor) | no | sí | sí |
+| Render MP3, SFZ, Audio Lab, permiso MCP `audio:run` | no | no | sí |
+| Panel de admin, invitar usuarios `standard` | no | no | sí |
+| Nombrar/invitar/degradar/borrar admins | no | no | solo superadmin |
+
+El rol `pro` sigue declarado pero reservado: hoy tiene los mismos permisos que `standard`.
+Abrir lo pesado a más gente es cambiar `EXPERIMENTAL_ROLES` (configuración), no código.
+
+---|---|---|---|
 | Abrir, editar, reproducir, exportar PDF/GP/MuseScore/MIDI/`.mu6` (navegador) | sí | sí | sí |
 | Guardar | borrador local (IndexedDB) | proyectos y carpetas en la nube | ídem |
 | Render MP3, instrumentos SFZ | no | no | sí |
@@ -168,7 +200,7 @@ propietario). "Fase" indica dónde encaja lo pendiente (M1–M5 = fases del MCP,
 | S13 | `forgot-password` y contacto solo tienen captcha, sin límite por IP/email | `routers/auth.py`, `contact.py` | **hecho**: 3 por email y 10 por IP a la hora; contacto, 5 por IP a la hora |
 | S14 | El `state` de Google no está ligado al navegador (sin cookie/nonce): CSRF de login posible | `routers/auth.py` | **hecho**: nonce en cookie `HttpOnly`/`SameSite=Lax` cuyo hash va en el `state` |
 | S15 | Subidas leídas enteras en memoria y sin límite propio (`/projects/{id}/file`, MIDI); hoy solo las acota el edge (25 MB) | `routers/projects.py` | **hecho**: tope global de 110 MB por petición (middleware) y lectura por trozos con tope propio en cada subida |
-| S16 | Los contenedores corren como root | `apps/api/Dockerfile` | pendiente (ojo a los permisos de los volúmenes existentes) |
+| S16 | Los contenedores corren como root | `apps/api/Dockerfile` | **hecho** (api y worker): usuario `musix` (uid 10001); el entrypoint pasa los volúmenes existentes a ese usuario y suelta root con `setpriv`. La web (nginx) sigue igual |
 | S17 | No hay registro de auditoría de acciones de admin (cambios de rol, borrados, invitaciones) | `app/audit.py` | **hecho** (M2): roles, borrados, invitaciones, cierres de sesión, tokens y conexiones OAuth; se ve en el panel de admin y se guarda un año |
 | S18 | Sin borrado de cuenta por el propio usuario ni exportación de sus datos | — | decidir (RGPD si se abre a terceros) |
 
@@ -194,13 +226,13 @@ propietario). "Fase" indica dónde encaja lo pendiente (M1–M5 = fases del MCP,
 | O3 | Producción sin worker de audio | `docker-compose.prod.yml` | hecho |
 | O4 | Sin tests ni CI | `apps/api/tests`, `.github/workflows` | hecho |
 | O5 | Dos Dockerfiles que divergían | `apps/api/Dockerfile` | hecho |
-| O6 | El borde corta las subidas en 25 MB y la API acepta 100 MB de audio | nginx de la EC2 | pendiente — subir `client_max_body_size` solo en `/api/audio/`, o bajar el límite de la API. Las subidas del MCP ya se ajustan a 25 MB |
-| O7 | `POST /api/audio/jobs/{id}/run` ejecuta el engine dentro del proceso de la API | `routers/audio.py` | pendiente — quitarlo de producción (hoy solo admins) |
+| O6 | El borde corta las subidas en 25 MB y la API acepta 100 MB de audio | nginx de la EC2 | **hecho**: `location = /api/audio/jobs` con 105 MB; el resto del sitio sigue en 25 MB (copia de la config anterior en `/etc/nginx/mu6.bak-*`) |
+| O7 | `POST /api/audio/jobs/{id}/run` ejecuta el engine dentro del proceso de la API | `routers/audio.py` | **hecho**: quitado (y el botón «ejecutar ahora»). Tampoco el render MP3 de la web corre ya en la API: es un trabajo del worker (`POST /api/render/jobs`) |
 | O8 | Sin monitorización ni alertas (caída del sitio, disco de minibox, errores 5xx) | `.github/workflows/uptime.yml` | **hecho**: GitHub comprueba web, API y MCP cada 15 min y avisa por email si falla; `/api/health` dice `degraded` con menos de 2 GB o del 5 % de disco. Sin alertas de 5xx todavía |
 | O9 | El despliegue construye en minibox (lento por WiFi) y no hay vuelta atrás rápida | `scripts/deploy.sh` | **hecho**: las imágenes en marcha se etiquetan `:previous` antes de construir y `./scripts/deploy.sh --rollback` vuelve a ellas en un minuto; se limpian las capas huérfanas tras cada despliegue. El build sigue siendo en minibox |
 | O10 | Sin conexión a minibox desde la máquina de desarrollo (ni `minibox.local` ni la IP de tailscale) | red / tailscale | pendiente — comprobar que tailscale está activo en ambas máquinas |
 | O11 | La imagen de la web usa `npm install` sin lockfile: builds no reproducibles | `apps/web/Dockerfile` | **hecho**: `npm ci`. El lockfile apuntaba al AlphaTab del registro y no al fork: la CI compilaba la web con AlphaTab original. Corregido, y `build-alphatab-fork.sh` actualiza los locks |
-| O12 | `aws_region` por defecto `eu-west-1`, producción en `us-east-1` | `config.py` | pendiente (inofensivo mientras `.env` lo fije) |
+| O12 | `aws_region` por defecto `eu-west-1`, producción en `us-east-1` | `config.py` | **hecho**: `us-east-1` por defecto en la API, compose y scripts |
 | O13 | El worker sondea la cola cada 2 s aunque no haya nada | `audio/worker.py` | **hecho**: de 2 s a 15 s en reposo |
 | O14 | Los eventos de login no guardan la IP en DynamoDB | `db/dynamo.py` | **hecho** (también en el login con Google) |
 
@@ -455,8 +487,10 @@ Cada fase se despliega y se usa antes de empezar la siguiente.
 - [ ] Pendiente para darla por cerrada: repetirlo con un cliente real (Claude.ai/ChatGPT).
 
 **M5 — Apertura y extras**
-- [ ] Abrir a `standard` por scopes (lectura → escritura), según uso y coste observados.
-- [ ] Visor embebido en el chat (extensión MCP Apps).
+- [ ] Abrir a `standard` todo lo ligero (sección 2): lectura, escritura, ficheros de
+      partitura y visor; nada de audio.
+- [ ] Visor de la partitura embebido en el chat (extensión MCP Apps), con reproducción en
+      el navegador.
 - [ ] Extensión de *tasks* para los trabajos largos, si los clientes objetivo la soportan.
 - [ ] Alta en los directorios de conectores.
 

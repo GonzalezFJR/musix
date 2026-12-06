@@ -95,7 +95,7 @@ class Settings(BaseSettings):
     auth_disabled: bool = False
 
     # ── DynamoDB (backend de metadatos en producción, single-table) ─
-    aws_region: str = "eu-west-1"
+    aws_region: str = "us-east-1"  # región de producción (tabla y bucket)
     aws_access_key: Optional[str] = None
     aws_secret_key: Optional[str] = None
     dynamodb_table: str = "musix"

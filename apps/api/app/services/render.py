@@ -1,9 +1,9 @@
 """Render de audio: un MIDI por pista → WAV por pista (FluidSynth para SF2, sfizz
 para SFZ) → mezcla y MP3 con ffmpeg.
 
-Lo usan el endpoint síncrono de la web (`POST /api/render/mp3`, que manda los MIDI
-generados en el navegador) y los trabajos `render` del worker (MCP), que generan
-los MIDI en el servidor con el sidecar.
+Solo lo llaman los trabajos `render` del audio-worker: los de la web traen los MIDI
+generados en el navegador (`POST /api/render/jobs`) y los del MCP los generan en el
+servidor con el sidecar.
 
 La mezcla (volumen/pan por pista) ya viene dentro de cada MIDI vía los
 controladores que genera AlphaTab; aquí solo se suman las pistas y se normaliza.

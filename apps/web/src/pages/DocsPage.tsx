@@ -112,7 +112,7 @@ users/{user_id}/projects/{project_id}/original{ext}`}</pre>
         </p>
         <Row
           k="Render de audio"
-          v="Lo único intensivo. /api/render/mp3 lanza subprocesos: FluidSynth (SF2→WAV) o sfizz_render (SFZ→WAV) por pista + ffmpeg (mezcla→MP3). CPU-bound y a ráfagas."
+          v="Lo único intensivo, y siempre en el audio-worker (POST /api/render/jobs y el MCP): lanza subprocesos: FluidSynth (SF2→WAV) o sfizz_render (SFZ→WAV) por pista + ffmpeg (mezcla→MP3). CPU-bound y a ráfagas."
         />
         <Row
           k="↳ CPU"

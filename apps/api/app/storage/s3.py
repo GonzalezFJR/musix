@@ -12,7 +12,7 @@ class S3Storage(StorageBackend):
     def __init__(
         self,
         bucket: str,
-        region: str = "eu-west-1",
+        region: str = "us-east-1",
         endpoint_url: Optional[str] = None,
         prefix: str = "",
         access_key_id: Optional[str] = None,

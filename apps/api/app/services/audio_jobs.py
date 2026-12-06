@@ -104,6 +104,39 @@ def from_job(repos, user_id: str, engine_id: str, source: AudioJob, params: Opti
     return from_file(repos, user_id, engine_id, source.input_filename or source.source_ref, data, params)
 
 
+MIDI_BUNDLE = "midis"  # source_kind del render pedido desde la web
+MAX_RENDER_TRACKS = 32
+
+
+def render_midis(repos, user_id: str, title: str, midis: list[bytes], specs: list[dict], *,
+                 bitrate: str = "192k", gain: float = 0.7) -> AudioJob:
+    """Render MP3 desde la web: el navegador manda un MIDI por pista con su mezcla
+    (lo que el usuario oye, aunque no haya guardado) y el worker lo renderiza."""
+    import io
+    import zipfile
+
+    if bitrate not in ALLOWED_BITRATES:
+        raise JobRefused(f"Bitrate no soportado: {bitrate}")
+    if not midis:
+        raise JobRefused("No se recibió ningún MIDI.")
+    if len(midis) > MAX_RENDER_TRACKS:
+        raise JobRefused(f"Demasiadas pistas (máximo {MAX_RENDER_TRACKS}).")
+    specs = [s if isinstance(s, dict) else {"engine": "sf2"} for s in specs][: len(midis)]
+    specs += [{"engine": "sf2"}] * (len(midis) - len(specs))
+    check_quota(repos, user_id)
+    title = (title or "musix").strip()[:120] or "musix"
+    job = AudioJob(owner_id=user_id, kind=RENDER_KIND, engine=RENDER_ENGINE,
+                   params={"title": title, "bitrate": bitrate, "gain": gain, "specs": specs})
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for i, data in enumerate(midis):
+            zf.writestr(f"t{i}.mid", data)
+    key = audio_input_key(user_id, job.id, ".zip")
+    get_storage().put(key, buf.getvalue())
+    job.source_kind, job.source_ref, job.input_filename = MIDI_BUNDLE, key, f"{title}.zip"
+    return repos.jobs.create(job)
+
+
 def render(repos, user_id: str, project: Project, raw_score: bytes, *, tracks: Optional[list[int]] = None,
            bitrate: str = "192k", instruments: Optional[dict] = None) -> AudioJob:
     """Render MP3 de la partitura TAL COMO ESTÁ AHORA (se guarda una copia como

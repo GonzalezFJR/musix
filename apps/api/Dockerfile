@@ -102,9 +102,19 @@ RUN if [ "$INSTALL_TRANSCRIPTION" = "true" ]; then \
 COPY apps/api/app ./app
 RUN pip install --no-deps .
 
-RUN mkdir -p /data/files
+# Sin root (S16): la app corre como `musix`. El entrypoint arranca como root solo
+# para ajustar el propietario de los volúmenes y suelta los privilegios. Las
+# cachés de numba (librosa), matplotlib y yt-dlp van a sitios escribibles.
+RUN useradd --system --uid 10001 --user-group --create-home --home-dir /home/musix musix \
+    && mkdir -p /data/files /soundbanks \
+    && chown -R musix:musix /data /soundbanks
+ENV HOME=/home/musix \
+    NUMBA_CACHE_DIR=/tmp/numba-cache \
+    MPLCONFIGDIR=/tmp/matplotlib
+COPY apps/api/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 EXPOSE 8000
+ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 # ── Target dev: sin sfizz (build rápido) ─────────────────────────

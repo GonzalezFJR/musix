@@ -1,11 +1,12 @@
 // Exportación a MP3: por cada pista incluida genera un MIDI en el cliente
-// (AlphaTab) con su mezcla, y lo sube junto al mapa de instrumentos. El backend
-// renderiza cada pista con su motor (FluidSynth para SF2, sfizz para SFZ), mezcla
-// y devuelve el MP3. Muestra los créditos (atribución) de las librerías usadas.
+// (AlphaTab) con su mezcla, y lo sube junto al mapa de instrumentos. El backend lo
+// encola como trabajo del audio-worker, que renderiza cada pista con su motor
+// (FluidSynth para SF2, sfizz para SFZ) y mezcla; aquí se espera a que termine y
+// se descarga el MP3. El trabajo queda también en el Audio Lab.
 import * as alphaTab from "@coderline/alphatab";
 import { useEffect, useState } from "react";
 
-import { getToken, type SfzInstrument } from "../../lib/api";
+import { api, getToken, type SfzInstrument } from "../../lib/api";
 import { buildScoreMidi } from "../../lib/midi";
 import type { TrackInstrument } from "../ScoreViewer";
 import Icon from "../ui/Icon";
@@ -22,6 +23,14 @@ interface Props {
 }
 
 type Mix = { include: boolean; volume: number; balance: number };
+
+async function errorDetail(res: Response): Promise<string> {
+  try {
+    return (await res.json()).detail ?? res.statusText;
+  } catch {
+    return res.statusText;
+  }
+}
 const BAL_LABEL = (b: number) => (b === 8 ? "C" : b < 8 ? `I${8 - b}` : `D${b - 8}`);
 const BITRATES = ["128k", "192k", "256k", "320k"];
 
@@ -37,6 +46,7 @@ export default function Mp3ExportModal({
   const [mix, setMix] = useState<Record<number, Mix>>({});
   const [bitrate, setBitrate] = useState("192k");
   const [rendering, setRendering] = useState(false);
+  const [phase, setPhase] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -93,18 +103,27 @@ export default function Mp3ExportModal({
       const token = getToken();
       if (token) headers.set("Authorization", `Bearer ${token}`);
 
-      const res = await fetch("/api/render/mp3", { method: "POST", headers, body: form });
-      if (!res.ok) {
-        let detail = res.statusText;
-        try {
-          detail = (await res.json()).detail ?? detail;
-        } catch {
-          /* sin cuerpo JSON */
-        }
-        throw new Error(detail);
+      setPhase("Enviando…");
+      const res = await fetch("/api/render/jobs", { method: "POST", headers, body: form });
+      if (!res.ok) throw new Error(await errorDetail(res));
+      let job = await res.json();
+
+      // El render corre en el worker: se consulta con espera creciente.
+      let wait = 1000;
+      while (job.status === "queued" || job.status === "running") {
+        setPhase(job.status === "queued" ? "En cola…" : "Renderizando…");
+        await new Promise((r) => setTimeout(r, wait));
+        wait = Math.min(wait * 1.5, 5000);
+        job = await api.getAudioJob(job.id);
       }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
+      if (job.status !== "done" || !job.outputs.length) {
+        throw new Error(job.error || "No se pudo renderizar el MP3.");
+      }
+      setPhase("Descargando…");
+      const out = job.outputs[0];
+      const file = await fetch(api.audioOutputPath(job.id, out.name), { headers });
+      if (!file.ok) throw new Error(await errorDetail(file));
+      const url = URL.createObjectURL(await file.blob());
       const a = document.createElement("a");
       a.href = url;
       a.download = `${title}.mp3`;
@@ -115,6 +134,7 @@ export default function Mp3ExportModal({
       setError(e instanceof Error ? e.message : "No se pudo renderizar el MP3.");
     } finally {
       setRendering(false);
+      setPhase("");
     }
   }
 
@@ -122,7 +142,8 @@ export default function Mp3ExportModal({
     <Modal open={open} onClose={onClose} title="Exportar MP3" width={540}>
       <p className="mb-3 text-xs leading-snug text-slate-400">
         Cada pista se renderiza con su instrumento asignado (lo eliges en el panel de Pistas). La
-        previsualización en vivo puede sonar distinta al MP3.
+        previsualización en vivo puede sonar distinta al MP3. El render se hace en el servidor y
+        también queda en el Audio Lab.
       </p>
 
       <div className="mb-1 text-[11px] uppercase tracking-wide text-slate-500">Calidad</div>
@@ -205,7 +226,7 @@ export default function Mp3ExportModal({
           onClick={exportMp3}
           disabled={includedCount === 0 || rendering}
         >
-          <Icon name="export" size={15} /> {rendering ? "Renderizando…" : "Exportar .mp3"}
+          <Icon name="export" size={15} /> {rendering ? phase || "Renderizando…" : "Exportar .mp3"}
         </button>
       </div>
     </Modal>
