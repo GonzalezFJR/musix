@@ -27,6 +27,8 @@ interface Props {
   tracks: TrackSummary[];
   notation: ChordNotation;
   onChange: (c: VisualizerConfig) => void;
+  /** Quita el instrumento (se puede volver a añadir desde el panel). */
+  onRemove: (id: string) => void;
   /** Abre el panel de instrumentos con esta tarjeta desplegada. */
   onSettings: (id: string) => void;
   /** Ancho disponible pequeño (móvil): todo abajo y pequeño. */
@@ -38,7 +40,17 @@ export function effectivePlacement(c: VisualizerConfig, compact: boolean): DockP
   return compact ? "bottom-small" : c.placement;
 }
 
-export default function InstrumentDock({ side, configs, frames: store, tracks, notation, onChange, onSettings, compact = false }: Props) {
+export default function InstrumentDock({
+  side,
+  configs,
+  frames: store,
+  tracks,
+  notation,
+  onChange,
+  onRemove,
+  onSettings,
+  compact = false,
+}: Props) {
   const frames = useFrames(store);
   const visible = configs.filter((c) => {
     if (!c.visible) return false;
@@ -58,6 +70,7 @@ export default function InstrumentDock({ side, configs, frames: store, tracks, n
             tracks={tracks}
             notation={notation}
             onChange={onChange}
+            onRemove={onRemove}
             onSettings={onSettings}
             orientation="vertical"
             size="large"
@@ -85,6 +98,7 @@ export default function InstrumentDock({ side, configs, frames: store, tracks, n
           tracks={tracks}
           notation={notation}
           onChange={onChange}
+          onRemove={onRemove}
           onSettings={onSettings}
           orientation="horizontal"
           size="large"
@@ -102,6 +116,7 @@ export default function InstrumentDock({ side, configs, frames: store, tracks, n
               tracks={tracks}
               notation={notation}
               onChange={onChange}
+              onRemove={onRemove}
               onSettings={onSettings}
               orientation="horizontal"
               size="small"
@@ -123,6 +138,7 @@ const Card = memo(function Card({
   tracks,
   notation,
   onChange,
+  onRemove,
   onSettings,
   orientation,
   size,
@@ -136,6 +152,7 @@ const Card = memo(function Card({
   tracks: TrackSummary[];
   notation: ChordNotation;
   onChange: (c: VisualizerConfig) => void;
+  onRemove: (id: string) => void;
   onSettings: (id: string) => void;
   orientation: "horizontal" | "vertical";
   size: "large" | "small";
@@ -200,6 +217,14 @@ const Card = memo(function Card({
               <Icon name={size === "large" ? "minus" : "plus"} size={12} />
             </button>
           )}
+          <button
+            className={`${btn} hover:!text-red-400`}
+            title="Eliminar"
+            aria-label="Eliminar"
+            onClick={() => onRemove(config.id)}
+          >
+            <Icon name="trash" size={12} />
+          </button>
           {!compact && canRight && (
             <button
               className={btn}

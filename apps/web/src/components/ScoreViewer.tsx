@@ -295,8 +295,6 @@ interface Props {
   // Al desmontar el visor con cambios pendientes, lanza un último guardado.
   flushOnUnmount?: boolean;
   controlRef?: React.MutableRefObject<ScoreViewerControl | null>;
-  editMode: boolean;
-  onEditModeChange: (v: boolean) => void;
   projectTitle?: string;
   projectDescription?: string;
   onUpdateMeta?: (data: { title?: string; description?: string }) => Promise<void> | void;
@@ -324,12 +322,14 @@ interface ProjectPrefs {
   scales: ScaleAssignment[];
   /** Instrumentos animados (null = aún no se han propuesto para este proyecto). */
   visualizers: VisualizerConfig[] | null;
+  /** Pistas con candado: no se editan. */
+  lockedTracks: number[];
 }
 function prefsKey(projectId?: string) {
   return `musix_prefs_${projectId ?? "default"}`;
 }
 function loadPrefs(projectId?: string): ProjectPrefs {
-  const fallback: ProjectPrefs = { trackColors: {}, chordNotation: "american", instruments: {}, descriptions: {}, playbackPitch: 0, scales: [], visualizers: null };
+  const fallback: ProjectPrefs = { trackColors: {}, chordNotation: "american", instruments: {}, descriptions: {}, playbackPitch: 0, scales: [], visualizers: null, lockedTracks: [] };
   try {
     const raw = localStorage.getItem(prefsKey(projectId));
     if (raw) return { ...fallback, ...JSON.parse(raw) };
@@ -424,8 +424,6 @@ export default function ScoreViewer({
   title = "partitura",
   projectId,
   onSave,
-  editMode,
-  onEditModeChange,
   projectTitle,
   projectDescription,
   onUpdateMeta,
@@ -476,6 +474,7 @@ export default function ScoreViewer({
   const [view, setView] = useState<ViewConfig>(loadView);
   // Instrumentos animados (por proyecto) y dock (global).
   const [visualizers, setVisualizers] = useState<VisualizerConfig[] | null>(() => loadPrefs(projectId).visualizers);
+  const [lockedTracks, setLockedTracks] = useState<number[]>(() => loadPrefs(projectId).lockedTracks);
   const [instrumentsUi, setInstrumentsUi] = useState(loadInstrumentsUi);
   const [instrumentFocus, setInstrumentFocus] = useState<string | null>(null);
   const [narrow, setNarrow] = useState(() => window.matchMedia("(max-width: 767px)").matches);
@@ -587,7 +586,8 @@ export default function ScoreViewer({
   // Versión del modelo: se incrementa en cada edición para refrescar la vista de letra.
   const [lyricsVersion, setLyricsVersion] = useState(0);
   const bumpLyrics = useCallback(() => setLyricsVersion((v) => v + 1), []);
-  const editModeRef = useRef(editMode);
+  // Pistas bloqueadas (candado): no se pueden seleccionar para editar.
+  const lockedRef = useRef<Set<number>>(new Set());
   const metroOnRef = useRef(metroOn);
   const cursorRef = useRef<{ beat: Beat | null; string: number }>({ beat: null, string: 3 });
   const fretBufRef = useRef<{ value: number; t: number }>({ value: 0, t: 0 });
@@ -663,8 +663,8 @@ export default function ScoreViewer({
   const [dragActive, setDragActive] = useState(false);
 
   useEffect(() => {
-    editModeRef.current = editMode;
-  }, [editMode]);
+    lockedRef.current = new Set(lockedTracks);
+  }, [lockedTracks]);
   // El editor de acorde arranca en el modo del acorde actual del beat.
   useEffect(() => {
     const s = parseChordId(selection?.chordId);
@@ -773,7 +773,7 @@ export default function ScoreViewer({
         score.stylesheet.singleTrackTrackNamePolicy = M.TrackNamePolicy.FirstSystem;
         score.stylesheet.multiTrackTrackNamePolicy = M.TrackNamePolicy.FirstSystem;
         score.stylesheet.firstSystemTrackNameMode = M.TrackNameMode.FullName;
-        score.stylesheet.firstSystemTrackNameOrientation = M.TrackNameOrientation.Horizontal;
+        score.stylesheet.firstSystemTrackNameOrientation = M.TrackNameOrientation.Above;
       }
       setScoreTitle(score.title || "Sin título");
       setTracks(score.tracks.map((t) => ({ index: t.index, name: t.name || `Pista ${t.index + 1}` })));
@@ -804,6 +804,7 @@ export default function ScoreViewer({
         }
         if (pend.scales) setScaleAssignments(pend.scales);
         if (pend.visualizers) setVisualizers(pend.visualizers);
+        if (pend.lockedTracks) setLockedTracks(pend.lockedTracks);
         pendingPrefsRef.current = null;
       }
       // Instrumentos: se proponen (ocultos) la primera vez; si no, se ajustan a las pistas.
@@ -878,10 +879,15 @@ export default function ScoreViewer({
     // Beat actualmente sonando → resaltado en la vista de letra (verso + pulso/acorde).
     api.playedBeatChanged.on((beat) => setPlayedBeat(beat));
     api.noteMouseDown.on((note) => {
-      if (editModeRef.current) selectNote(note);
+      if (!lockedBeat(note.beat)) selectNote(note);
     });
     api.beatMouseDown.on((beat) => {
-      if (!editModeRef.current) return;
+      const locked = lockedBeat(beat);
+      if (locked) {
+        dragStartRef.current = null;
+        showToast(`«${locked}» está bloqueada · quita el candado para editarla`);
+        return;
+      }
       // Mayús+clic: amplía la selección desde el ancla (o el cursor) hasta este beat,
       // en la misma voz y pentagrama; sirve para seleccionar compases enteros.
       const anchor = dragStartRef.current ?? cursorRef.current.beat;
@@ -897,7 +903,7 @@ export default function ScoreViewer({
     });
     // Arrastre sobre beats → selección múltiple (desde el beat inicial hasta el actual).
     api.beatMouseMove.on((beat) => {
-      if (!editModeRef.current || !draggingRef.current || !dragStartRef.current) return;
+      if (!draggingRef.current || !dragStartRef.current) return;
       if (beat === dragStartRef.current) {
         if (multiBeatsRef.current.length) setSel([]);
         return;
@@ -1018,12 +1024,12 @@ export default function ScoreViewer({
     try {
       localStorage.setItem(
         prefsKey(projectId),
-        JSON.stringify({ trackColors, chordNotation, instruments: trackInstruments, descriptions: trackDescriptions, playbackPitch, scales: scaleAssignments, visualizers }),
+        JSON.stringify({ trackColors, chordNotation, instruments: trackInstruments, descriptions: trackDescriptions, playbackPitch, scales: scaleAssignments, visualizers, lockedTracks }),
       );
     } catch {
       /* ignore */
     }
-  }, [trackColors, chordNotation, trackInstruments, trackDescriptions, playbackPitch, scaleAssignments, visualizers, projectId]);
+  }, [trackColors, chordNotation, trackInstruments, trackDescriptions, playbackPitch, scaleAssignments, visualizers, lockedTracks, projectId]);
   // Catálogo de instrumentos (SFZ disponibles en el servidor) una vez. Solo para
   // cuentas con acceso a render; el resto no puede seleccionar instrumentos.
   useEffect(() => {
@@ -1130,6 +1136,9 @@ export default function ScoreViewer({
   }
   function updateVisualizer(c: VisualizerConfig) {
     setVisualizers((list) => (list ?? []).map((x) => (x.id === c.id ? c : x)));
+  }
+  function removeVisualizer(id: string) {
+    setVisualizers((list) => (list ?? []).filter((x) => x.id !== id));
   }
   // Métricas distintas de la partitura, en orden de aparición (para las agrupaciones).
   function scoreMeters(): { numerator: number; denominator: number }[] {
@@ -1481,6 +1490,29 @@ export default function ScoreViewer({
       caretW: Math.max(vb.w, 14) + 4,
       ghost,
     });
+  }
+  // Nombre de la pista si `beat` pertenece a una pista con candado (si no, null).
+  function lockedBeat(beat: Beat | null | undefined): string | null {
+    const track = (beat as any)?.voice?.bar?.staff?.track as alphaTab.model.Track | undefined;
+    if (!track || !lockedRef.current.has(track.index)) return null;
+    return track.name || `Pista ${track.index + 1}`;
+  }
+  // Quita la selección (cursor, rango y caret).
+  function clearSelection() {
+    if (document.querySelector('[role="dialog"]')) return; // Esc ya cierra el diálogo
+    caretStepRef.current = null;
+    dragStartRef.current = null;
+    cursorRef.current = { beat: null, string: cursorRef.current.string };
+    setSel([]);
+    updateSelection();
+  }
+  function toggleLock(index: number) {
+    const locking = !lockedTracks.includes(index);
+    setLockedTracks((prev) => (locking ? [...prev, index].sort((a, b) => a - b) : prev.filter((i) => i !== index)));
+    if (locking) {
+      lockedRef.current = new Set([...lockedRef.current, index]);
+      if (lockedBeat(cursorRef.current.beat)) clearSelection();
+    }
   }
   function selectNote(note: Note) {
     caretStepRef.current = null;
@@ -2270,6 +2302,13 @@ export default function ScoreViewer({
     const bar = (cursorRef.current.beat as any)?.voice?.bar;
     const score = apiRef.current?.score;
     if (!bar || !score || score.masterBars.length <= 1) return;
+    const locked = score.tracks.find(
+      (t) => lockedRef.current.has(t.index) && t.staves.some((st) => st.bars[bar.index] && !barIsRestOnly(st.bars[bar.index])),
+    );
+    if (locked) {
+      showToast(`El compás tiene notas en «${locked.name}», que está bloqueada`);
+      return;
+    }
     snapshot();
     deleteMasterBars([bar.index]);
     showToast("Compás borrado · Ctrl+Z para deshacer");
@@ -2825,7 +2864,7 @@ export default function ScoreViewer({
   function pickLyricsTrack(): alphaTab.model.Track | null {
     const sc = apiRef.current?.score;
     if (!sc?.tracks.length) return null;
-    if (editMode && selection && selection.track >= 0 && sc.tracks[selection.track]) {
+    if (selection && selection.track >= 0 && sc.tracks[selection.track]) {
       return sc.tracks[selection.track];
     }
     let best: alphaTab.model.Track | null = null;
@@ -2846,7 +2885,7 @@ export default function ScoreViewer({
   // Clic en un pulso de la vista de letra: lo selecciona (para editar con T) y, si no
   // está sonando, sitúa la reproducción en él.
   function pickBeatFromLyrics(beat: Beat) {
-    selectBeat(beat);
+    if (!lockedBeat(beat)) selectBeat(beat);
     const api = apiRef.current;
     if (api && !playing) {
       ensureMidiFresh();
@@ -3070,26 +3109,29 @@ export default function ScoreViewer({
 
   useShortcuts({
     onPlayPause: playPause,
-    onSpeedUp: () => (editMode ? cycleDuration(1) : changeSpeed(speed + SPEED_STEP)),
-    onSpeedDown: () => (editMode ? cycleDuration(-1) : changeSpeed(speed - SPEED_STEP)),
-    onArrowLeft: (shift) => (editMode ? (shift ? extendSelection(-1) : moveBeat(-1)) : seekBars(-1)),
-    onArrowRight: (shift) => (editMode ? (shift ? extendSelection(1) : moveBeat(1)) : seekBars(1)),
-    onArrowUp: (shift) => editMode && changePitch(1, shift),
-    onArrowDown: (shift) => editMode && changePitch(-1, shift),
+    // Con algo seleccionado, las teclas editan; sin selección, mueven la reproducción.
+    onSpeedUp: () => (cursorRef.current.beat ? cycleDuration(1) : changeSpeed(speed + SPEED_STEP)),
+    onSpeedDown: () => (cursorRef.current.beat ? cycleDuration(-1) : changeSpeed(speed - SPEED_STEP)),
+    onArrowLeft: (shift) =>
+      cursorRef.current.beat ? (shift ? extendSelection(-1) : moveBeat(-1)) : seekBars(-1),
+    onArrowRight: (shift) =>
+      cursorRef.current.beat ? (shift ? extendSelection(1) : moveBeat(1)) : seekBars(1),
+    onArrowUp: (shift) => changePitch(1, shift),
+    onArrowDown: (shift) => changePitch(-1, shift),
     onHome: () => apiRef.current && (apiRef.current.tickPosition = 0),
     onToggleMetronome: toggleMetronome,
     onToggleInstruments: () => hasScore && toggleInstruments(),
     onToggleLoop: toggleLoop,
-    onToggleEdit: () => onEditModeChange(!editMode),
-    onDigit: (d) => editMode && fretDigit(d),
-    onDelete: () => editMode && deleteAtCursor(),
-    onPlace: () => editMode && placeNoteAtCaret(),
-    onDot: () => editMode && cycleDots(),
+    onEscape: clearSelection,
+    onDigit: (d) => fretDigit(d),
+    onDelete: () => deleteAtCursor(),
+    onPlace: () => placeNoteAtCaret(),
+    onDot: () => cycleDots(),
     onUndo: undo,
     onRedo: redo,
     onSave: onSave && hasScore ? handleSave : undefined,
     onEditLyric: () => {
-      if (!editMode || !cursorRef.current.beat) return;
+      if (!cursorRef.current.beat) return;
       setLyricDraft(cursorRef.current.beat.lyrics?.[0] ?? "");
       setAnnotModal("lyric");
     },
@@ -3111,7 +3153,7 @@ export default function ScoreViewer({
       return !containerRef.current?.contains(sel.anchorNode);
     };
     const active = (target: EventTarget | null) =>
-      editModeRef.current && !!apiRef.current?.score && !isTyping(target) && !pageText();
+      !!apiRef.current?.score && !isTyping(target) && !pageText();
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.repeat) return;
       const k = e.key.toLowerCase();
@@ -3262,7 +3304,7 @@ export default function ScoreViewer({
   // Transposición REAL (modifica la partitura y el sonido): suma N semitonos a la
   // transposición de cada pista indicada. Reversible (se guarda en el modelo).
   function openTranspose() {
-    setTransposeTargets(new Set(tracks.map((t) => t.index)));
+    setTransposeTargets(new Set(tracks.map((t) => t.index).filter((i) => !lockedTracks.includes(i))));
     setTransposeSemis(0);
     setTransposeOpen(true);
   }
@@ -3272,7 +3314,7 @@ export default function ScoreViewer({
     snapshot();
     for (const i of indices) {
       const track = api.score.tracks[i];
-      if (!track) continue;
+      if (!track || lockedRef.current.has(i)) continue;
       for (const s of track.staves) s.transpositionPitch += semitones;
     }
     setStaffRev((r) => r + 1);
@@ -3340,6 +3382,7 @@ export default function ScoreViewer({
     snapshot();
     const keySig = keySignatureFor(t.target.tonic, t.target.mode);
     for (const track of api.score.tracks) {
+      if (lockedRef.current.has(track.index)) continue; // las pistas con candado no cambian
       for (const staff of track.staves) {
         // Guarda la armadura del compás siguiente a la zona para conservar el borde.
         const afterBar = staff.bars[t.end + 1];
@@ -3732,6 +3775,7 @@ export default function ScoreViewer({
         playbackPitch,
         scales: scaleAssignments,
         visualizers,
+        lockedTracks,
       },
       score: JSON.parse(alphaTab.model.JsonConverter.scoreToJson(api.score)),
     };
@@ -3756,7 +3800,7 @@ export default function ScoreViewer({
     configs: visualizers ?? [],
     enabled: instrumentsUi.open && hasScore && view.mode === "score",
     playing,
-    editBeat: editMode && selection ? cursorRef.current.beat : null,
+    editBeat: selection ? cursorRef.current.beat : null,
     notation: chordNotation,
     trackColors,
     scales: scaleAssignments,
@@ -3772,6 +3816,7 @@ export default function ScoreViewer({
         tracks={instrumentTracks}
         notation={chordNotation}
         onChange={updateVisualizer}
+        onRemove={removeVisualizer}
         onSettings={setInstrumentFocus}
         compact={narrow}
       />
@@ -3817,7 +3862,7 @@ export default function ScoreViewer({
 
   // ── Bloques de panel (ubicables por región) ────────────────────
   // Bloque "Herramientas": Edición (figura/compases) + propiedades del beat/compás.
-  const toolsBlockContent = editMode ? (
+  const toolsBlockContent = (
     <>
       <div className="px-3 py-3">
         <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-accent-soft">Edición</h4>
@@ -4397,7 +4442,7 @@ export default function ScoreViewer({
         </div>
       )}
     </>
-  ) : null;
+  );
 
   // Bloque "Pistas": vista en lista (controles) o cronograma (cuadrados por compás).
   const score = apiRef.current?.score;
@@ -4495,6 +4540,7 @@ export default function ScoreViewer({
           {tracks.map((t) => {
             const visible = selectedTracks.has(t.index);
             const muted = mutedTracks.has(t.index);
+            const locked = lockedTracks.includes(t.index);
             return (
               <li
                 key={t.index}
@@ -4552,6 +4598,18 @@ export default function ScoreViewer({
                       onClick={() => toggleMute(t.index)}
                     >
                       <Icon name={muted ? "volumeOff" : "volume"} size={15} />
+                    </button>
+                  </Tooltip>
+                  <Tooltip label={locked ? "Desbloquear (permitir editar)" : "Bloquear (no editar)"}>
+                    <button
+                      aria-label={locked ? `Desbloquear ${t.name}` : `Bloquear ${t.name}`}
+                      aria-pressed={locked}
+                      className={`flex h-6 w-6 items-center justify-center rounded ${
+                        locked ? "text-amber-400 hover:bg-ink-600" : "text-slate-600 hover:bg-ink-600 hover:text-slate-300"
+                      }`}
+                      onClick={() => toggleLock(t.index)}
+                    >
+                      <Icon name={locked ? "lock" : "unlock"} size={14} />
                     </button>
                   </Tooltip>
                 </div>
@@ -4686,7 +4744,6 @@ export default function ScoreViewer({
         setScalePicker({ tonic: a.tonic, mode: a.mode });
         setScopeMode("selection");
       }}
-      editMode={editMode}
     />
   ) : null;
   const blockContent: Record<BlockId, ReactNode> = {
@@ -4978,7 +5035,7 @@ export default function ScoreViewer({
           <div
             ref={viewportRef}
             style={{ background: "rgb(var(--score-bg))" }}
-            className={`min-h-0 flex-1 overflow-auto ${editMode ? "cursor-pointer" : ""}`}
+            className={`min-h-0 flex-1 overflow-auto cursor-pointer`}
           >
             {!source && !hasScore && (
               <div
@@ -5035,7 +5092,6 @@ export default function ScoreViewer({
                   onConfigChange={(lyrics) => setView({ ...view, lyrics })}
                   playedBeat={playedBeat}
                   version={lyricsVersion}
-                  editMode={editMode}
                   onPickBeat={pickBeatFromLyrics}
                 />
               </div>
@@ -5064,7 +5120,7 @@ export default function ScoreViewer({
                   {frameDragW} px
                 </div>
               )}
-              <div className={`relative ${editMode ? "musix-editing" : ""}`}>
+              <div className="musix-editing relative">
                 <div ref={containerRef} />
                 {scalesMode &&
                   scaleBoxes.map((b, i) => (
@@ -5090,8 +5146,7 @@ export default function ScoreViewer({
                       )}
                     </div>
                   ))}
-                {editMode &&
-                  fillBoxes.map((b, i) => (
+                {fillBoxes.map((b, i) => (
                     <div
                       key={`f${i}`}
                       data-testid="bar-fill-issue"
@@ -5113,15 +5168,14 @@ export default function ScoreViewer({
                       </span>
                     </div>
                   ))}
-                {editMode &&
-                  multiBoxes.map((b, i) => (
+                {multiBoxes.map((b, i) => (
                     <div
                       key={`m${i}`}
                       className="pointer-events-none absolute rounded-sm bg-accent/25 ring-1 ring-accent/60"
                       style={{ left: b.x, top: b.y, width: b.w, height: b.h }}
                     />
                   ))}
-                {editMode && overlay && (
+                {overlay && (
                   <>
                     <div
                       className="pointer-events-none absolute rounded-sm border border-accent/70 bg-accent/10"
@@ -5560,32 +5614,24 @@ export default function ScoreViewer({
           onSelect={(s) => setScalePicker(s)}
         />
         <div className="mt-4 flex items-center justify-end gap-2">
-          {editMode ? (
-            <>
-              <button
-                className="rounded-md bg-ink-700 px-3 py-1.5 text-sm text-slate-200 hover:bg-ink-600"
-                onClick={() => {
-                  assignScaleToScope();
-                  setCircleOpen(false);
-                }}
-              >
-                Asignar a la zona
-              </button>
-              <button
-                className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-ink-900 hover:brightness-110"
-                onClick={() => {
-                  setCircleOpen(false);
-                  startScaleTranspose();
-                }}
-              >
-                <Icon name="music" size={15} /> Transponer aquí
-              </button>
-            </>
-          ) : (
-            <span className="mr-auto text-[11px] text-slate-500">
-              Activa el modo edición para asignar o transponer.
-            </span>
-          )}
+          <button
+            className="rounded-md bg-ink-700 px-3 py-1.5 text-sm text-slate-200 hover:bg-ink-600"
+            onClick={() => {
+              assignScaleToScope();
+              setCircleOpen(false);
+            }}
+          >
+            Asignar a la zona
+          </button>
+          <button
+            className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-ink-900 hover:brightness-110"
+            onClick={() => {
+              setCircleOpen(false);
+              startScaleTranspose();
+            }}
+          >
+            <Icon name="music" size={15} /> Transponer aquí
+          </button>
         </div>
       </Modal>
 
@@ -5647,18 +5693,24 @@ export default function ScoreViewer({
         <div className="mb-1 flex items-center justify-between">
           <span className="text-[11px] uppercase tracking-wide text-slate-500">Pistas</span>
           <div className="flex gap-2 text-[11px]">
-            <button className="text-slate-400 hover:text-accent" onClick={() => setTransposeTargets(new Set(tracks.map((t) => t.index)))}>Todas</button>
+            <button className="text-slate-400 hover:text-accent" onClick={() => setTransposeTargets(new Set(tracks.map((t) => t.index).filter((i) => !lockedTracks.includes(i))))}>Todas</button>
             <button className="text-slate-400 hover:text-accent" onClick={() => setTransposeTargets(new Set())}>Ninguna</button>
           </div>
         </div>
         <div className="mb-4 max-h-[30vh] space-y-1 overflow-y-auto pr-1">
           {tracks.map((t) => {
-            const checked = transposeTargets.has(t.index);
+            const locked = lockedTracks.includes(t.index);
+            const checked = !locked && transposeTargets.has(t.index);
             return (
-              <label key={t.index} className="flex cursor-pointer items-center gap-2 rounded-md border border-ink-600 bg-ink-900/60 px-2.5 py-1.5">
+              <label
+                key={t.index}
+                className={`flex items-center gap-2 rounded-md border border-ink-600 bg-ink-900/60 px-2.5 py-1.5 ${locked ? "opacity-50" : "cursor-pointer"}`}
+                title={locked ? "Pista bloqueada" : undefined}
+              >
                 <input
                   type="checkbox"
                   className="accent-accent"
+                  disabled={locked}
                   checked={checked}
                   onChange={(e) =>
                     setTransposeTargets((prev) => {
@@ -5670,6 +5722,7 @@ export default function ScoreViewer({
                 />
                 <span className="h-3 w-3 shrink-0 rounded-sm ring-1 ring-black/20" style={{ background: colorOf(t.index) }} />
                 <span className="min-w-0 flex-1 truncate text-sm text-slate-200">{t.name}</span>
+                {locked && <Icon name="lock" size={13} className="shrink-0 text-amber-400" />}
               </label>
             );
           })}

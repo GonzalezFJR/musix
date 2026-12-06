@@ -6,7 +6,6 @@ import LoginForm from "../components/LoginForm";
 import ScoreViewer from "../components/ScoreViewer";
 import Icon from "../components/ui/Icon";
 import Modal from "../components/ui/Modal";
-import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
 import { clearDraft, loadDraft, saveDraft } from "../lib/localDraft";
 
@@ -34,7 +33,6 @@ export default function GuestEditorPage() {
   const [scoreData, setScoreData] = useState<Record<string, unknown> | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [hasDraft, setHasDraft] = useState(false);
-  const [editMode, setEditMode] = useState(false);
   const [viewerHasScore, setViewerHasScore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Cambiar la clave remonta el visor (para empezar de cero o descartar).
@@ -67,7 +65,6 @@ export default function GuestEditorPage() {
     if (viewerHasScore && !window.confirm("¿Empezar una partitura en blanco? Se cerrará la actual.")) return;
     setScoreData(await blankScore());
     setViewerKey((k) => k + 1);
-    setEditMode(true);
   }
 
   async function discard() {
@@ -76,11 +73,9 @@ export default function GuestEditorPage() {
     setHasDraft(false);
     setScoreData(null);
     setViewerHasScore(false);
-    setEditMode(false);
     setViewerKey((k) => k + 1);
   }
 
-  const hasContent = Boolean(scoreData) || viewerHasScore;
 
   return (
     <div className="flex h-full flex-col">
@@ -103,7 +98,6 @@ export default function GuestEditorPage() {
               Descartar borrador
             </button>
           )}
-          <Toggle checked={editMode} onChange={setEditMode} label="Modo edición" disabled={!hasContent} />
           {!user && (
             <button className="btn-primary py-1 text-sm" onClick={() => setLoginOpen(true)}>
               Iniciar sesión
@@ -128,8 +122,6 @@ export default function GuestEditorPage() {
             projectId="guest"
             onSave={handleSave}
             autosave
-            editMode={editMode}
-            onEditModeChange={setEditMode}
             onScoreLoadedChange={setViewerHasScore}
           />
         )}

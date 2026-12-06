@@ -13,7 +13,8 @@ export interface ShortcutHandlers {
   onToggleMetronome?: () => void;
   onToggleInstruments?: () => void;
   onToggleLoop?: () => void;
-  onToggleEdit?: () => void;
+  /** Esc: quita la selección. */
+  onEscape?: () => void;
   onDigit?: (d: number) => void;
   onDelete?: () => void;
   onUndo?: () => void;
@@ -112,9 +113,8 @@ export function useShortcuts(handlers: ShortcutHandlers) {
         case "Backspace":
           h.onDelete?.();
           break;
-        case "e":
-        case "E":
-          h.onToggleEdit?.();
+        case "Escape":
+          h.onEscape?.();
           break;
         case "m":
         case "M":

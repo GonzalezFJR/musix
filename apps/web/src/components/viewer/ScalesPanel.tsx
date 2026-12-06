@@ -26,8 +26,6 @@ interface Props {
   onOpenCircle: () => void;
   onTranspose: () => void;
   onEditRow: (a: ScaleAssignment) => void;
-  /** Las asignaciones/transposición solo se permiten en modo edición. */
-  editMode: boolean;
 }
 
 export default function ScalesPanel({
@@ -43,7 +41,6 @@ export default function ScalesPanel({
   onOpenCircle,
   onTranspose,
   onEditRow,
-  editMode,
 }: Props) {
   const selLabel = selection ? `Compases ${selection.start + 1}–${selection.end + 1}` : null;
 
@@ -56,106 +53,90 @@ export default function ScalesPanel({
         Tonalidades de la pieza por zonas. Marca las zonas con color y sirve para transponer.
       </p>
 
-      {!editMode && (
-        <div className="mb-3 rounded-md border border-ink-600 bg-ink-800/60 px-2.5 py-2 text-[11px] leading-snug text-slate-400">
-          Para cambiar las escalas o transponer, activa el <b className="text-slate-200">modo edición</b>.
+      {/* Ámbito */}
+      <ToolLabel>Ámbito</ToolLabel>
+      <div className="mb-2 flex gap-1">
+        <button
+          className={`flex-1 rounded px-2 py-1 text-xs ${
+            scopeMode === "all" ? "bg-accent text-ink-900" : "bg-ink-700 text-slate-300 hover:bg-ink-600"
+          }`}
+          onClick={() => onScopeModeChange("all")}
+        >
+          Toda la pieza
+        </button>
+        <Tooltip label={selLabel ? "Aplicar solo a los compases señalados" : "Señala compases en la partitura (arrastra sobre ellos)"}>
           <button
-            className="mt-2 flex w-full items-center justify-center gap-1.5 rounded bg-ink-700 px-2 py-1.5 text-xs text-slate-200 hover:bg-ink-600"
+            disabled={!selLabel}
+            className={`flex-1 rounded px-2 py-1 text-xs disabled:opacity-40 ${
+              scopeMode === "selection" && selLabel
+                ? "bg-accent text-ink-900"
+                : "bg-ink-700 text-slate-300 hover:bg-ink-600"
+            }`}
+            onClick={() => onScopeModeChange("selection")}
+          >
+            {selLabel ?? "Compases señalados"}
+          </button>
+        </Tooltip>
+      </div>
+
+      {/* Selector tónica + modo */}
+      <ToolLabel>Escala</ToolLabel>
+      <div className="mb-2 flex items-center gap-1">
+        <select
+          aria-label="Tónica"
+          className="rounded bg-ink-700 px-1.5 py-1 text-sm text-slate-200"
+          value={picker.tonic}
+          onChange={(e) => onPickerChange({ ...picker, tonic: Number(e.target.value) })}
+        >
+          {Array.from({ length: 12 }, (_, i) => (
+            <option key={i} value={i}>
+              {rootName(i, notation)}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Modo"
+          className="min-w-0 flex-1 rounded bg-ink-700 px-1.5 py-1 text-sm text-slate-200"
+          value={picker.mode}
+          onChange={(e) => onPickerChange({ ...picker, mode: e.target.value as ModeKey })}
+        >
+          {MODES.map((m) => (
+            <option key={m.key} value={m.key}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+        <Tooltip label="Círculo de quintas" desc="Elige escala y tonalidad en un círculo interactivo">
+          <button
+            aria-label="Círculo de quintas"
+            className="flex h-8 w-8 items-center justify-center rounded bg-ink-700 text-slate-300 hover:bg-ink-600"
             onClick={onOpenCircle}
           >
-            <Icon name="circle" size={15} /> Ver círculo de quintas
+            <Icon name="circle" size={17} />
           </button>
-        </div>
-      )}
+        </Tooltip>
+      </div>
 
-      {editMode && (
-        <>
-          {/* Ámbito */}
-          <ToolLabel>Ámbito</ToolLabel>
-          <div className="mb-2 flex gap-1">
-            <button
-              className={`flex-1 rounded px-2 py-1 text-xs ${
-                scopeMode === "all" ? "bg-accent text-ink-900" : "bg-ink-700 text-slate-300 hover:bg-ink-600"
-              }`}
-              onClick={() => onScopeModeChange("all")}
-            >
-              Toda la pieza
-            </button>
-            <Tooltip label={selLabel ? "Aplicar solo a los compases señalados" : "Señala compases en la partitura (arrastra sobre ellos)"}>
-              <button
-                disabled={!selLabel}
-                className={`flex-1 rounded px-2 py-1 text-xs disabled:opacity-40 ${
-                  scopeMode === "selection" && selLabel
-                    ? "bg-accent text-ink-900"
-                    : "bg-ink-700 text-slate-300 hover:bg-ink-600"
-                }`}
-                onClick={() => onScopeModeChange("selection")}
-              >
-                {selLabel ?? "Compases señalados"}
-              </button>
-            </Tooltip>
-          </div>
-
-          {/* Selector tónica + modo */}
-          <ToolLabel>Escala</ToolLabel>
-          <div className="mb-2 flex items-center gap-1">
-            <select
-              aria-label="Tónica"
-              className="rounded bg-ink-700 px-1.5 py-1 text-sm text-slate-200"
-              value={picker.tonic}
-              onChange={(e) => onPickerChange({ ...picker, tonic: Number(e.target.value) })}
-            >
-              {Array.from({ length: 12 }, (_, i) => (
-                <option key={i} value={i}>
-                  {rootName(i, notation)}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Modo"
-              className="min-w-0 flex-1 rounded bg-ink-700 px-1.5 py-1 text-sm text-slate-200"
-              value={picker.mode}
-              onChange={(e) => onPickerChange({ ...picker, mode: e.target.value as ModeKey })}
-            >
-              {MODES.map((m) => (
-                <option key={m.key} value={m.key}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-            <Tooltip label="Círculo de quintas" desc="Elige escala y tonalidad en un círculo interactivo">
-              <button
-                aria-label="Círculo de quintas"
-                className="flex h-8 w-8 items-center justify-center rounded bg-ink-700 text-slate-300 hover:bg-ink-600"
-                onClick={onOpenCircle}
-              >
-                <Icon name="circle" size={17} />
-              </button>
-            </Tooltip>
-          </div>
-
-          <div className="mb-3 flex gap-1">
-            <button
-              className="flex flex-1 items-center justify-center gap-1.5 rounded bg-accent px-2 py-1.5 text-xs font-medium text-ink-900 hover:brightness-110"
-              onClick={onAssign}
-            >
-              <Icon name="check" size={14} /> Asignar {scaleDisplay(picker.tonic, picker.mode, notation, { full: true })}
-            </button>
-            <Tooltip
-              label="Transponer hacia esta escala"
-              desc="Calcula los semitonos desde la escala actual de la zona hasta la elegida y reescribe las notas + armadura tras confirmar."
-            >
-              <button
-                aria-label="Transponer hacia esta escala"
-                className="flex h-8 w-8 items-center justify-center rounded border border-ink-500 text-slate-300 hover:bg-ink-600"
-                onClick={onTranspose}
-              >
-                <Icon name="music" size={16} />
-              </button>
-            </Tooltip>
-          </div>
-        </>
-      )}
+      <div className="mb-3 flex gap-1">
+        <button
+          className="flex flex-1 items-center justify-center gap-1.5 rounded bg-accent px-2 py-1.5 text-xs font-medium text-ink-900 hover:brightness-110"
+          onClick={onAssign}
+        >
+          <Icon name="check" size={14} /> Asignar {scaleDisplay(picker.tonic, picker.mode, notation, { full: true })}
+        </button>
+        <Tooltip
+          label="Transponer hacia esta escala"
+          desc="Calcula los semitonos desde la escala actual de la zona hasta la elegida y reescribe las notas + armadura tras confirmar."
+        >
+          <button
+            aria-label="Transponer hacia esta escala"
+            className="flex h-8 w-8 items-center justify-center rounded border border-ink-500 text-slate-300 hover:bg-ink-600"
+            onClick={onTranspose}
+          >
+            <Icon name="music" size={16} />
+          </button>
+        </Tooltip>
+      </div>
 
       {/* Tabla de zonas asignadas */}
       <ToolLabel>Zonas asignadas</ToolLabel>
@@ -174,8 +155,7 @@ export default function ScalesPanel({
               />
               <button
                 className="min-w-0 flex-1 text-left enabled:hover:text-accent disabled:cursor-default"
-                title={editMode ? "Cargar esta escala en el selector" : undefined}
-                disabled={!editMode}
+                title="Cargar esta escala en el selector"
                 onClick={() => onEditRow(a)}
               >
                 <span className="font-medium text-slate-200">
@@ -185,17 +165,15 @@ export default function ScalesPanel({
                   · c. {a.startBar + 1}–{a.endBar + 1}
                 </span>
               </button>
-              {editMode && (
-                <Tooltip label="Quitar esta zona">
-                  <button
-                    aria-label="Quitar zona"
-                    className="text-slate-500 hover:text-red-400"
-                    onClick={() => onRemove(a.startBar)}
-                  >
-                    <Icon name="trash" size={14} />
-                  </button>
-                </Tooltip>
-              )}
+              <Tooltip label="Quitar esta zona">
+                <button
+                  aria-label="Quitar zona"
+                  className="text-slate-500 hover:text-red-400"
+                  onClick={() => onRemove(a.startBar)}
+                >
+                  <Icon name="trash" size={14} />
+                </button>
+              </Tooltip>
             </div>
           ))}
         </div>

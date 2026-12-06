@@ -88,7 +88,6 @@ interface Props {
   onConfigChange: (c: LyricsConfig) => void;
   playedBeat: Beat | null;
   version: number; // fuerza el recálculo tras una edición
-  editMode: boolean;
   /** Clic en un pulso → seleccionar/situar (para editar la letra con T o reproducir). */
   onPickBeat?: (beat: Beat) => void;
 }
@@ -100,7 +99,6 @@ export default function LyricsView({
   onConfigChange,
   playedBeat,
   version,
-  editMode,
   onPickBeat,
 }: Props) {
   // Colapso por sección (clave = compás de inicio del bloque).
@@ -204,13 +202,12 @@ export default function LyricsView({
                 <BarRow
                   key={bc.barIndex}
                   bar={bc}
-                  showBreakHandle={editMode && config.breakMode === "custom" && (li > 0 || ci > 0)}
+                  showBreakHandle={config.breakMode === "custom" && (li > 0 || ci > 0)}
                   isBreak={config.customBreaks.includes(bc.barIndex)}
                   onToggleBreak={() => toggleBreak(bc.barIndex)}
                   active={bc.barIndex === activeBarIndex}
                   isActiveBeat={isActiveBeat}
                   onPickBeat={onPickBeat}
-                  editMode={editMode}
                   first={ci === 0}
                 />
               ))}
@@ -225,7 +222,7 @@ export default function LyricsView({
     <div className="mx-auto max-w-[820px] px-6 py-8 text-slate-800">
       {!hasAny && (
         <p className="mb-6 rounded-md bg-amber-50 px-4 py-3 text-sm text-amber-800 ring-1 ring-amber-200">
-          Esta canción aún no tiene letra ni acordes. En modo edición, selecciona un pulso y pulsa{" "}
+          Esta canción aún no tiene letra ni acordes. Selecciona un pulso y pulsa{" "}
           <b>T</b> para escribir la letra, o usa el botón <b>Acorde</b> para añadir acordes.
         </p>
       )}
@@ -243,7 +240,6 @@ function BarRow({
   active,
   isActiveBeat,
   onPickBeat,
-  editMode,
   first,
 }: {
   bar: BarCell;
@@ -253,7 +249,6 @@ function BarRow({
   active: boolean;
   isActiveBeat: (b: Beat) => boolean;
   onPickBeat?: (b: Beat) => void;
-  editMode: boolean;
   first: boolean;
 }) {
   return (
@@ -294,7 +289,7 @@ function BarRow({
                 {bc.chord || " "}
               </span>
               <span className={`whitespace-pre ${empty ? "text-slate-300" : ""}`}>
-                {bc.lyric || (empty && editMode ? "·" : " ")}
+                {bc.lyric || (empty ? "·" : " ")}
               </span>
             </button>
           );

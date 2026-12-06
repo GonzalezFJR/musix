@@ -98,6 +98,21 @@ Panel "Herramientas" en la barra lateral (visible al seleccionar un beat):
 - **OJO `hideDynamics`:** muchos `.gp` traen `score.stylesheet.hideDynamics = true`, lo que
   oculta TODAS las dinámicas aunque el modelo cambie. Lo forzamos a `false` en `scoreLoaded`.
 
+## Cambios propios en la fuente
+
+- **Nombre de pista encima del pentagrama** (`TrackNameOrientation.Above`, 6 dic 2026):
+  no ocupa ancho a la izquierda (la primera fila queda alineada con las demás) y reserva
+  una franja encima del primer pentagrama de cada pista (`StaffSystem.trackNameAboveHeight`,
+  sumada al `topPadding` en `RenderStaff._applyStaffPaddings`). Al exportar a Guitar Pro
+  se escribe como horizontal. Ficheros: `model/RenderStylesheet.ts`,
+  `rendering/staves/StaffSystem.ts`, `rendering/staves/RenderStaff.ts`,
+  `importer/BinaryStylesheet.ts`.
+- Importador/exportador de MuseScore (`importer/MuseScoreImporter.ts`,
+  `exporter/MuseScoreExporter.ts`).
+
+`build-alphatab-fork.sh` actualiza también el hash del `.tgz` en los `package-lock.json`
+(npm no lo recalcula solo y reinstalaría el paquete viejo desde su caché).
+
 ## Objetivos del fork (hoja de ruta)
 
 1. ~~**Render incremental**~~ ✅ Hecho vía `firstChangedMasterBar` + `reuseViewport`.

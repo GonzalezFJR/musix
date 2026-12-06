@@ -4,7 +4,6 @@ import { Link, useParams } from "react-router-dom";
 import ScoreViewer, { type SaveOptions, type ScoreViewerControl } from "../components/ScoreViewer";
 import VersionHistoryModal from "../components/VersionHistoryModal";
 import Icon from "../components/ui/Icon";
-import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
 import { api, ApiError, type Project, type ScoreState } from "../lib/api";
 
@@ -24,10 +23,6 @@ export default function EditorPage() {
   const [source, setSource] = useState<ArrayBuffer | null>(null);
   const [scoreData, setScoreData] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [editMode, setEditMode] = useState(false);
-  // El visor puede cargar una partitura por su cuenta (proyecto vacío + subida),
-  // así que confiamos en su aviso además de en source/scoreData iniciales.
-  const [viewerHasScore, setViewerHasScore] = useState(false);
   // ETag de la partitura tal como está en el servidor según este editor. Se envía
   // al guardar para no pisar cambios hechos desde otra pestaña o por la API.
   const etagRef = useRef<string | null>(null);
@@ -165,7 +160,6 @@ export default function EditorPage() {
     setProject((p) => (p ? { ...p, ...saved } : p));
   }
 
-  const hasContent = Boolean(scoreData || source) || viewerHasScore;
 
   return (
     <div className="flex h-full flex-col">
@@ -191,7 +185,6 @@ export default function EditorPage() {
               <Icon name="history" size={18} />
             </button>
           </Tooltip>
-          <Toggle checked={editMode} onChange={setEditMode} label="Modo edición" disabled={!hasContent} />
         </div>
       </header>
 
@@ -284,12 +277,9 @@ export default function EditorPage() {
           title={project?.title ?? "partitura"}
           projectId={projectId}
           onSave={handleSave}
-          editMode={editMode}
-          onEditModeChange={setEditMode}
           projectTitle={project?.title ?? ""}
           projectDescription={project?.description ?? ""}
           onUpdateMeta={handleUpdateMeta}
-          onScoreLoadedChange={setViewerHasScore}
           onDirtyChange={setDirty}
         />
       </div>

@@ -66,7 +66,7 @@ export default function PdfExportModal({ open, onClose, score, tracks, title }: 
         s.stylesheet.singleTrackTrackNamePolicy = M.TrackNamePolicy.FirstSystem;
         s.stylesheet.multiTrackTrackNamePolicy = M.TrackNamePolicy.FirstSystem;
         s.stylesheet.firstSystemTrackNameMode = M.TrackNameMode.FullName;
-        s.stylesheet.firstSystemTrackNameOrientation = M.TrackNameOrientation.Horizontal;
+        s.stylesheet.firstSystemTrackNameOrientation = M.TrackNameOrientation.Above;
       }
     });
     api.renderFinished.on(() => setReady(true));

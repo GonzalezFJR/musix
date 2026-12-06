@@ -54,7 +54,9 @@ export type IconName =
   | "folder"
   | "file"
   | "fileImport"
-  | "history";
+  | "history"
+  | "lock"
+  | "unlock";
 
 const P = {
   fill: "none",
@@ -352,6 +354,20 @@ const PATHS: Record<IconName, React.ReactNode> = {
     <g {...P}>
       <path d="M7 3.5h6.5L18 8v11.5a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1Z" />
       <path d="M13.5 3.5V8H18" />
+    </g>
+  ),
+  // Candado cerrado (pista bloqueada).
+  lock: (
+    <g {...P}>
+      <rect x="5.5" y="10.5" width="13" height="9.5" rx="1.5" />
+      <path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" />
+    </g>
+  ),
+  // Candado abierto.
+  unlock: (
+    <g {...P}>
+      <rect x="5.5" y="10.5" width="13" height="9.5" rx="1.5" />
+      <path d="M8.5 10.5V8a3.5 3.5 0 0 1 6.6-1.6" />
     </g>
   ),
   // Importar fichero: hoja con flecha entrando.
