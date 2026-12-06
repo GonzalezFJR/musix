@@ -30,11 +30,12 @@ services:
       dockerfile: apps/api/Dockerfile
       target: prod
       args:
-        # Engines del Audio Lab (experimental, solo admins). Análisis (librosa) va
-        # por defecto; separación/transcripción son pesados (torch) y minibox es CPU.
+        # Engines del Audio Lab (experimental, solo admins). Análisis (librosa) y
+        # transcripción (Basic Pitch con ONNX, ligera) van por defecto; la separación
+        # arrastra torch (GBs) y minibox es CPU.
         INSTALL_AUDIO_ANALYSIS: "${INSTALL_AUDIO_ANALYSIS:-true}"
         INSTALL_SEPARATION: "${INSTALL_SEPARATION:-false}"
-        INSTALL_TRANSCRIPTION: "${INSTALL_TRANSCRIPTION:-false}"
+        INSTALL_TRANSCRIPTION: "${INSTALL_TRANSCRIPTION:-true}"
     image: musix-api
     restart: unless-stopped
     env_file: .env
@@ -62,6 +63,8 @@ services:
   web:
     build:
       context: ./apps/web
+    # Nombre fijo: deploy.sh lo etiqueta como :previous para poder volver atrás.
+    image: musix-web
     restart: unless-stopped
     depends_on:
       - api

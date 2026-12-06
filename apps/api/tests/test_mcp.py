@@ -141,9 +141,12 @@ def test_initialize_and_tool_catalogue(client, admin_headers):
     assert info["serverInfo"]["name"] == "Musix" and "read_bars" in info["instructions"]
 
     tools = {t["name"]: t for t in rpc(client, secret, "tools/list").json()["result"]["tools"]}
-    read_only = {"list_projects", "get_project", "list_folders", "get_score_overview", "read_bars", "list_versions"}
+    read_only = {"list_projects", "get_project", "list_folders", "get_score_overview", "read_bars", "list_versions",
+                 "get_upload", "export_project", "list_audio_engines", "get_audio_job", "list_audio_jobs",
+                 "list_render_instruments"}
     writes = {"create_project", "update_project", "move_project", "create_folder", "delete_project",
-              "write_bars", "apply_score_ops", "restore_version"}
+              "write_bars", "apply_score_ops", "restore_version", "create_upload_link", "import_from_url",
+              "start_audio_job", "audio_job_to_project", "render_audio"}
     assert set(tools) == read_only | writes
     for name, tool in tools.items():
         assert tool["title"] and tool["description"]

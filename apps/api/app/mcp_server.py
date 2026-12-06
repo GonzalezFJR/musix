@@ -41,10 +41,11 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from . import audit
-from .access import has_mcp_access
+from .access import has_experimental_access, has_mcp_access
 from .config import get_settings
 from .db import Repositories, get_repositories
 from .models import (
+    SCOPE_AUDIO_RUN,
     SCOPE_PROJECTS_READ,
     SCOPE_PROJECTS_WRITE,
     TOKEN_SCOPES,
@@ -96,6 +97,20 @@ the score meanwhile the write is rejected: read again and redo the change.
 - Every write is saved in the project history. `list_versions` and `restore_version` \
 undo changes. The user sees the result in the editor (link in `url`).
 - Ask before deleting projects or rewriting music the user did not ask you to change.
+
+Files (files cannot travel through the chat, so they go through short-lived links):
+- To bring in a score or an audio file the user has, `create_upload_link` and give them \
+`page_url`; then `get_upload`. `import_from_url` takes a public https link to a score file.
+- `export_project` gives a download link (Guitar Pro, MuseScore, MIDI, alphaTex, mu6).
+
+Audio (needs `audio:run`; runs in the background, so start a job and then poll \
+`get_audio_job` with `wait_seconds`):
+- Transcribe a recording into an editable score: upload it with `create_upload_link` kind \
+`audio` and engine `basic-pitch` (or `start_audio_job` with a YouTube or https link), wait \
+for the job, then `audio_job_to_project`. Automatic transcription is approximate: tell the \
+user to review it, and offer to clean it up with read_bars/write_bars.
+- `render_audio` turns a project into an MP3; `list_audio_engines` shows tempo/key \
+analysis and other engines installed.
 
 Conventions: track and bar indices are 0-based (the editor shows bar N as N+1). \
 alphaTex: each beat is `fret.string.duration` for tablature (string 1 = highest-pitched) \
@@ -182,7 +197,13 @@ class _Call:
     user: User
     repos: Repositories
     client: str = ""  # nombre del token o de la app conectada (para el historial)
+    scopes: tuple[str, ...] = ()
     chars: int = 0
+
+    def require(self, scope: str) -> None:
+        """Segundo permiso para herramientas que necesitan dos (p. ej. audio → proyecto)."""
+        if scope not in self.scopes:
+            raise ToolError(f"This token lacks the `{scope}` permission.")
 
     def text(self, value: str) -> str:
         self.chars = len(value)
@@ -199,12 +220,14 @@ def _call(tool: str, scope: str = SCOPE_PROJECTS_READ) -> Iterator[_Call]:
     if access is None or not access.claims:
         raise ToolError("Not authenticated.")
     user = User(**access.claims["user"])
-    call = _Call(user=user, repos=get_repositories(), client=str(access.claims.get("token_name", "")))
+    call = _Call(user=user, repos=get_repositories(), client=str(access.claims.get("token_name", "")),
+                 scopes=tuple(access.scopes))
     started = time.monotonic()
     error = ""
     try:
-        if scope not in access.scopes:
-            raise ToolError(f"This token lacks the `{scope}` permission.")
+        call.require(scope)
+        if scope == SCOPE_AUDIO_RUN and not has_experimental_access(user):
+            raise ToolError("Audio jobs are not available for this account yet (experimental feature).")
         if not limiter.allow(user.id):
             raise ToolError(
                 f"Rate limit reached ({settings.mcp_calls_per_minute} calls per minute). Wait and retry."
@@ -773,6 +796,10 @@ def build_server() -> MCPServer:
             c.repos.projects.update(p)
             return c.json({"project_id": p.id, "etag": etag, "restored": version.id, "url": _project_url(p.id)})
 
+    # ── Ficheros y audio (M4) ────────────────────────────────────
+    from .mcp_files import register as register_files
+
+    register_files(server)
     return server
 
 

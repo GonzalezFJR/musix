@@ -9,8 +9,11 @@ from starlette.routing import Route
 
 from .config import get_settings
 from .database import init_db
-from .routers import admin, audio, auth, contact, folders, instruments, oauth, projects, render, score, tokens
+from .routers import (
+    admin, audio, auth, contact, folders, instruments, oauth, projects, render, score, tokens, transfer,
+)
 from .schemas import PublicConfig
+from .services.limits import BodyLimitMiddleware
 from .storage import get_storage
 from .storage.caching import CachingStorage
 
@@ -70,6 +73,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Tope global del cuerpo de las peticiones (S15); cada endpoint aplica además el suyo.
+app.add_middleware(BodyLimitMiddleware)
 
 app.include_router(auth.router)
 app.include_router(contact.router)
@@ -82,14 +87,34 @@ app.include_router(instruments.router)
 app.include_router(admin.router)
 app.include_router(tokens.router)
 app.include_router(oauth.router)
+app.include_router(transfer.router)
 if mcp_endpoint is not None:
     # `/mcp` y `/.well-known/oauth-protected-resource/mcp` (RFC 9728).
     for path in mcp_endpoint.paths:
         app.router.routes.append(Route(path, endpoint=mcp_endpoint))
 
 
+LOW_DISK_BYTES = 2 * 1024**3  # 2 GiB
+LOW_DISK_RATIO = 0.05
+
+
+def _disk_low(path) -> bool:
+    import shutil
+
+    try:
+        usage = shutil.disk_usage(path)
+    except OSError:
+        return False
+    return usage.free < LOW_DISK_BYTES or usage.free / usage.total < LOW_DISK_RATIO
+
+
 @app.get("/api/health", tags=["meta"])
 def health() -> dict:
+    """Vivo (200) siempre que responda. `degraded` si queda poco disco donde se
+    guardan la caché y los temporales: lo vigila el chequeo externo (uptime.yml),
+    sin dar cifras a quien pregunte."""
+    if _disk_low(settings.files_dir if settings.files_dir.exists() else "/"):
+        return {"status": "degraded", "checks": {"disk": "low"}}
     return {"status": "ok"}
 
 

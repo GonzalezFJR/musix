@@ -26,6 +26,7 @@ from ..schemas import (
 from ..security import (
     session_token,
     hash_password,
+    hash_token,
     new_reset_token,
     sign_state,
     tokens_match,
@@ -34,7 +35,7 @@ from ..security import (
 )
 from ..services.captcha import verify_turnstile
 from ..services.email import send_mail
-from ..services.ratelimit import FailureLimiter
+from ..services.ratelimit import FailureLimiter, RateLimiter
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -46,6 +47,12 @@ GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
 
 # Fallos de login por IP y por email (ventana deslizante en memoria).
 login_limiter = FailureLimiter(settings.login_max_failures, settings.login_failure_window_seconds)
+# Correos de recuperación: el captcha frena bots, esto frena el bombardeo a un buzón
+# (por email) y el abuso desde una IP.
+forgot_limiter_email = RateLimiter(3, 3600)
+forgot_limiter_ip = RateLimiter(10, 3600)
+
+GOOGLE_NONCE_COOKIE = "mu6_google_nonce"
 
 
 def _google_redirect_uri() -> str:
@@ -184,15 +191,22 @@ def accept_invitation(data: InvitationAccept, request: Request, repos: Repos) ->
 # ── Recuperación de contraseña ───────────────────────────────────
 @router.post("/forgot-password", status_code=status.HTTP_200_OK)
 def forgot_password(data: ForgotPasswordRequest, request: Request, repos: Repos) -> dict:
-    if not verify_turnstile(data.captcha_token, client_ip(request)):
+    ip = client_ip(request)
+    if not verify_turnstile(data.captcha_token, ip):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Captcha no válido")
+    if (ip and not forgot_limiter_ip.allow(ip)) or not forgot_limiter_email.allow(data.email.strip().lower()):
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Demasiadas solicitudes. Espera un rato antes de pedir otro enlace.",
+        )
     user = repos.users.get_by_email(data.email)
     # Respuesta uniforme: no revelar si el email existe.
     if user:
         token = new_reset_token()
         repos.reset_tokens.create(
             PasswordResetToken(
-                token=token,
+                # Solo el hash: quien lea la BD no puede usar los enlaces vivos.
+                token=hash_token(token),
                 user_id=user.id,
                 email=user.email,
                 expires_at=utcnow() + timedelta(hours=1),
@@ -213,7 +227,7 @@ def forgot_password(data: ForgotPasswordRequest, request: Request, repos: Repos)
 def reset_password(data: ResetPasswordRequest, request: Request, repos: Repos) -> dict:
     if not verify_turnstile(data.captcha_token, client_ip(request)):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Captcha no válido")
-    entry = repos.reset_tokens.get(data.token)
+    entry = repos.reset_tokens.get(hash_token(data.token))
     if entry is None or entry.expires_at < utcnow():
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Enlace inválido o caducado")
     user = repos.users.get_by_id(entry.user_id)
@@ -223,7 +237,7 @@ def reset_password(data: ResetPasswordRequest, request: Request, repos: Repos) -
     # Nueva contraseña: las sesiones abiertas con la anterior dejan de valer.
     user.session_version += 1
     repos.users.update(user)
-    repos.reset_tokens.delete(data.token)
+    repos.reset_tokens.delete(entry.token)
     return {"ok": True}
 
 
@@ -241,16 +255,24 @@ def logout_all(user: CurrentUser, repos: Repos) -> Token:
 def google_login() -> RedirectResponse:
     if not settings.google_enabled:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Login con Google no disponible")
+    # Anti-CSRF de login (S14): el `state` lleva el hash de un nonce que solo tiene
+    # este navegador (cookie). Un callback con un `state` ajeno no trae la cookie.
+    nonce = new_reset_token()
     params = {
         "client_id": settings.google_client_id,
         "redirect_uri": _google_redirect_uri(),
         "response_type": "code",
         "scope": "openid email profile",
-        "state": sign_state({"k": "google"}),
+        "state": sign_state({"k": "google", "n": hash_token(nonce)}),
         "access_type": "online",
         "prompt": "select_account",
     }
-    return RedirectResponse(f"{GOOGLE_AUTH_URL}?{urllib.parse.urlencode(params)}")
+    response = RedirectResponse(f"{GOOGLE_AUTH_URL}?{urllib.parse.urlencode(params)}")
+    response.set_cookie(
+        GOOGLE_NONCE_COOKIE, nonce, max_age=600, path="/api/auth/google", httponly=True,
+        secure=settings.public_base_url.startswith("https://"), samesite="lax",
+    )
+    return response
 
 
 def _login_error(code: str) -> RedirectResponse:
@@ -258,12 +280,22 @@ def _login_error(code: str) -> RedirectResponse:
     return RedirectResponse(f"{settings.public_base_url.rstrip('/')}/login?error={code}")
 
 
+def _google_state_ok(state: str, request: Request) -> bool:
+    payload = verify_state(state)
+    nonce = request.cookies.get(GOOGLE_NONCE_COOKIE, "")
+    return bool(payload and nonce and tokens_match(nonce, str(payload.get("n", ""))))
+
+
 @router.get("/google/callback")
-def google_callback(code: str, state: str, repos: Repos) -> RedirectResponse:
+def google_callback(
+    request: Request, repos: Repos, code: str = "", state: str = "", error: str = ""
+) -> RedirectResponse:
     if not settings.google_enabled:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Login con Google no disponible")
-    if verify_state(state) is None:
-        return _login_error("google_failed")
+    if error or not code or not _google_state_ok(state, request):
+        # `error`: el usuario canceló en Google. Sin cookie o con otro nonce: el
+        # enlace no salió de este navegador (o caducó).
+        return _without_nonce(_login_error("google_cancelled" if error else "google_failed"))
 
     # 1) Intercambiar el code por tokens.
     token_body = urllib.parse.urlencode(
@@ -291,18 +323,24 @@ def google_callback(code: str, state: str, repos: Repos) -> RedirectResponse:
             info = json.loads(resp.read().decode())
     except Exception:  # noqa: BLE001
         logger.exception("Fallo en el intercambio OAuth de Google")
-        return _login_error("google_failed")
+        return _without_nonce(_login_error("google_failed"))
 
     try:
         user = resolve_google_user(info, repos)
     except GoogleLoginRefused as exc:
-        return _login_error(exc.code)
+        return _without_nonce(_login_error(exc.code))
 
-    repos.events.record_login(LoginEvent(user_id=user.id, email=user.email))
+    repos.events.record_login(LoginEvent(user_id=user.id, email=user.email, ip=client_ip(request)))
     jwt_token = session_token(user)
-    return RedirectResponse(
+    return _without_nonce(RedirectResponse(
         f"{settings.public_base_url.rstrip('/')}/auth/callback#access_token={jwt_token}"
-    )
+    ))
+
+
+def _without_nonce(response: RedirectResponse) -> RedirectResponse:
+    """El nonce es de un solo uso."""
+    response.delete_cookie(GOOGLE_NONCE_COOKIE, path="/api/auth/google")
+    return response
 
 
 class GoogleLoginRefused(Exception):

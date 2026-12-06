@@ -41,3 +41,4 @@ vendor/
 
 # Planificación interna (no se publica).
 PLAN.md
+.deploy-previous

@@ -18,12 +18,13 @@ from ..audio.runner import run_job
 from ..deps import ExperimentalUser, Repos
 from ..models import AudioJob, utcnow
 from ..schemas import AudioEngineInfo, AudioJobList, AudioJobRead
+from ..services import audio_jobs
+from ..services.limits import read_capped
 from ..storage import audio_input_key, audio_prefix, get_storage
 
 router = APIRouter(prefix="/api/audio", tags=["audio"])
 
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB
-AUDIO_EXTS = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus", ".aac", ".aiff", ".wma"}
 # yt-dlp acepta cualquier URL (cientos de extractores, incluido el genérico): sin
 # este filtro el worker haría peticiones a hosts arbitrarios, también internos.
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
@@ -79,29 +80,18 @@ async def create_job(
     except ValueError:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "params no es JSON válido")
 
-    job = AudioJob(owner_id=user.id, kind=kind, engine=engine, params=parsed_params)
-
-    if file is not None:
-        ext = os.path.splitext(file.filename or "")[1].lower()
-        if ext not in AUDIO_EXTS:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Formato de audio no soportado: {ext or '?'}")
-        data = await file.read()
-        if len(data) > MAX_UPLOAD_BYTES:
-            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "El audio supera el tamaño máximo (100 MB)")
-        key = audio_input_key(user.id, job.id, ext)
-        get_storage().put(key, data)
-        job.source_kind = "upload"
-        job.source_ref = key
-        job.input_filename = file.filename or f"input{ext}"
-    elif youtube_url:
-        url = _youtube_url(youtube_url)
-        job.source_kind = "youtube"
-        job.source_ref = url
-        job.input_filename = url
-    else:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Falta el audio: sube un fichero o indica youtube_url")
-
-    repos.jobs.create(job)
+    try:
+        if file is not None:
+            audio_jobs.audio_ext(file.filename or "")  # antes de leer nada
+            data = await read_capped(file, MAX_UPLOAD_BYTES, "El audio")
+            job = audio_jobs.from_file(repos, user.id, engine, file.filename or "", data, parsed_params)
+        elif youtube_url:
+            job = audio_jobs.from_youtube(repos, user.id, engine, _youtube_url(youtube_url), parsed_params)
+        else:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Falta el audio: sube un fichero o indica youtube_url")
+    except audio_jobs.JobRefused as exc:
+        code = status.HTTP_429_TOO_MANY_REQUESTS if exc.quota else status.HTTP_400_BAD_REQUEST
+        raise HTTPException(code, str(exc)) from exc
     return _to_read(job)
 
 

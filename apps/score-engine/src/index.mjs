@@ -11,6 +11,9 @@
 //   overview  stdin {score}                 → {ok, overview}   (resumen, sin compases)
 //   read      stdin {score, track, from, to?, format?, maxChars?, stringsFromTop?} → {ok, ...rango}
 //   write     stdin {score, track, from, to?, alphatex} → {ok, score, summary}
+//   import    stdin {data: base64}          → {ok, score, summary}  (GP, MusicXML, MuseScore…)
+//   export    stdin {score, format}         → {ok, data: base64, ext, mime}  (gp|musescore|midi|alphatex)
+//   midi-tracks stdin {score, tracks?}      → {ok, tracks: [{track, name, data: base64}]}
 //
 // `apply` acepta además `view: "summary"` (no devuelve la IR entera, sino qué tocó
 // y un extracto en alphaTex de lo afectado, hasta `previewChars`) y `stringsFromTop`
@@ -23,6 +26,9 @@ import { scoreToIr } from "./ir.mjs";
 import { affectedBy, applyOps, OP_NAMES } from "./ops.mjs";
 import { overview, readBars } from "./read.mjs";
 import { writeBars } from "./write.mjs";
+import { exportScore, importBytes, trackMidis } from "./transfer.mjs";
+
+const b64 = (bytes) => Buffer.from(bytes).toString("base64");
 
 // Extracto en alphaTex de lo que tocó un lote, repartiendo un tope de caracteres.
 function previewOf(score, affected, budget) {
@@ -103,6 +109,25 @@ async function main() {
 
     case "overview":
       return out({ ok: true, overview: overview(loadScore(input)) });
+
+    case "import": {
+      const score = importBytes(new Uint8Array(Buffer.from(input.data || "", "base64")));
+      const ov = overview(score);
+      return out({
+        ok: true, score: toJsonObject(score),
+        summary: { title: score.title, artist: score.artist, bars: ov.bars, tracks: ov.tracks.map((t) => t.name) },
+      });
+    }
+
+    case "export": {
+      const res = exportScore(loadScore(input), input.format);
+      return out({ ok: true, data: b64(res.bytes), ext: res.ext, mime: res.mime });
+    }
+
+    case "midi-tracks": {
+      const tracks = trackMidis(loadScore(input), input.tracks);
+      return out({ ok: true, tracks: tracks.map((t) => ({ track: t.track, name: t.name, data: b64(t.bytes) })) });
+    }
 
     case "read": {
       const { score: _score, ...opts } = input;

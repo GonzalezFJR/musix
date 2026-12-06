@@ -19,5 +19,11 @@ echo "▶ Empaquetando…"
 ( cd "$FORK_PKG" && rm -f coderline-alphatab-*.tgz && npm pack --ignore-scripts )
 
 cp "$FORK_PKG"/coderline-alphatab-*.tgz apps/web/alphatab-fork.tgz
-echo "✓ Listo → apps/web/alphatab-fork.tgz"
+
+# El lockfile guarda el hash del .tgz: sin actualizarlo, `npm ci` (CI y la imagen
+# de la web) fallaría. Lo mismo para el sidecar, que consume el mismo .tgz.
+echo "▶ Actualizando los lockfiles…"
+( cd apps/web && npm install --no-audit --no-fund )
+( cd apps/score-engine && npm install --no-audit --no-fund )
+echo "✓ Listo → apps/web/alphatab-fork.tgz (commitea también los package-lock.json)"
 echo "  Reconstruye la web:  docker compose up -d --build web"

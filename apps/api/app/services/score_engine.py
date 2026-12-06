@@ -10,6 +10,7 @@ pensada para el LLM (ver docs/SCORE-API.md).
 
 from __future__ import annotations
 
+import base64
 import json
 import subprocess
 from functools import lru_cache
@@ -155,6 +156,30 @@ def write_bars(raw: bytes, *, track: int, from_bar: int, to_bar: Optional[int], 
     if to_bar is not None:
         extra["to"] = to_bar
     return _run_bytes("write", _with_raw_score(raw, extra), timeout=60.0)
+
+
+def import_file(data: bytes) -> dict:
+    """Lee un fichero de partitura (GP3-8, GPX, MusicXML, Capella, MuseScore, alphaTex)
+    con AlphaTab. Devuelve {score, summary: {title, artist, bars, tracks}}."""
+    body = b'{"data":"' + base64.b64encode(data) + b'"}'
+    return _run_bytes("import", body, timeout=60.0)
+
+
+EXPORT_FORMATS = ("gp", "musescore", "midi", "alphatex")
+
+
+def export(raw: bytes, fmt: str) -> tuple[bytes, str, str]:
+    """Exporta un `.mu6` a otro formato. Devuelve (bytes, extensión, mime)."""
+    data = _run_bytes("export", _with_raw_score(raw, {"format": fmt}), timeout=60.0)
+    return base64.b64decode(data["data"]), data["ext"], data["mime"]
+
+
+def track_midis(raw: bytes, tracks: Optional[list[int]] = None) -> list[dict]:
+    """Un MIDI por pista (con su volumen y balance) para el render a MP3.
+    Devuelve [{track, name, data: bytes}]."""
+    extra: dict[str, Any] = {"tracks": tracks} if tracks else {}
+    data = _run_bytes("midi-tracks", _with_raw_score(raw, extra), timeout=60.0)
+    return [{**t, "data": base64.b64decode(t["data"])} for t in data["tracks"]]
 
 
 def available() -> bool:

@@ -5,6 +5,8 @@ import * as at from "@coderline/alphatab";
 
 export const M = at.model;
 export const settings = new at.Settings();
+// Sin logs de AlphaTab: un fichero dañado ya devuelve su error en el JSON de salida.
+at.Logger.logLevel = at.LogLevel.None;
 
 // ── Duraciones ───────────────────────────────────────────────────
 // El valor del enum Duration coincide con el denominador para las positivas

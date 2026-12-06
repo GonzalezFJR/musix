@@ -478,6 +478,7 @@ class _DynamoEventRepository:
                 "id": event.id,
                 "user_id": event.user_id,
                 "email": event.email,
+                **({"ip": event.ip} if event.ip else {}),
                 "created_at": _iso(event.created_at),
             }
         )
@@ -506,6 +507,7 @@ class _DynamoEventRepository:
             id=it["id"],
             user_id=it["user_id"],
             email=it.get("email", ""),
+            ip=it.get("ip"),
             created_at=_dt(it.get("created_at")),
         )
 

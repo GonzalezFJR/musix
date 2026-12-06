@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { useAuth } from "../auth/AuthContext";
 import { api, ApiError, type ApiToken, type ApiTokenCreated } from "../lib/api";
 
 // Caducidades que se ofrecen al crear un token (null = no caduca).
@@ -23,6 +24,9 @@ export default function McpTokensSection() {
   const [name, setName] = useState("");
   const [days, setDays] = useState<number | null>(90);
   const [write, setWrite] = useState(true);
+  const [audio, setAudio] = useState(false);
+  // Trabajos de audio y render: solo cuentas con acceso a lo experimental.
+  const canAudio = useAuth().user?.experimental ?? false;
   const [created, setCreated] = useState<ApiTokenCreated | null>(null);
   const [copied, setCopied] = useState<"token" | "command" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -42,7 +46,7 @@ export default function McpTokensSection() {
     setBusy(true);
     setCopied(null);
     try {
-      const token = await api.createToken(name.trim(), days, write);
+      const token = await api.createToken(name.trim(), days, write, canAudio && audio);
       setCreated(token);
       setName("");
       setTokens((list) => [token, ...list]);
@@ -122,6 +126,12 @@ export default function McpTokensSection() {
           <input type="checkbox" checked={write} onChange={(e) => setWrite(e.target.checked)} />
           Permitir que edite
         </label>
+        {canAudio && (
+          <label className="flex items-center gap-2 pb-2 text-sm text-slate-300" title="Transcribir, analizar audio y generar MP3 en el servidor">
+            <input type="checkbox" checked={audio} onChange={(e) => setAudio(e.target.checked)} />
+            Trabajos de audio
+          </label>
+        )}
         <button className="btn-primary" disabled={busy || !name.trim()}>
           {busy ? "Creando…" : "Crear token"}
         </button>
@@ -181,6 +191,7 @@ export default function McpTokensSection() {
                   <td className="px-3 py-2 font-mono text-xs text-slate-400">{t.prefix}…</td>
                   <td className="whitespace-nowrap px-3 py-2 text-slate-400">
                     {t.scopes.includes("projects:write") ? "Leer y editar" : "Solo leer"}
+                    {t.scopes.includes("audio:run") && " · audio"}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2 tabular-nums text-slate-400">{fmtDate(t.created_at)}</td>
                   <td className="whitespace-nowrap px-3 py-2 tabular-nums text-slate-400">

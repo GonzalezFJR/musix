@@ -310,3 +310,11 @@ def test_sqlite_adds_trash_column_to_old_databases(tmp_path):
     conn.close()
     repos = SqliteRepositories(path)
     assert [p.title for p in repos.projects.list_for_owner("o1")] == ["Antiguo"]
+
+
+def test_dynamo_login_events_keep_the_ip(dynamo):
+    from app.models import LoginEvent
+
+    dynamo.events.record_login(LoginEvent(user_id="u1", email="a@example.com", ip="203.0.113.9"))
+    dynamo.events.record_login(LoginEvent(user_id="u1", email="a@example.com"))
+    assert [e.ip for e in dynamo.events.recent_logins()] == [None, "203.0.113.9"]

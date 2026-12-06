@@ -22,7 +22,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from .. import audit
-from ..access import has_mcp_access
+from ..access import allowed_scopes, has_mcp_access
 from ..config import get_settings
 from ..deps import CurrentUser, Repos, client_ip
 from ..schemas import GrantRead
@@ -85,6 +85,12 @@ class AuthorizeResult(BaseModel):
     redirect_to: str
 
 
+def _grantable(scopes: list[str], user) -> list[str]:
+    """Lo pedido que este usuario puede conceder (el audio, solo roles experimentales)."""
+    allowed = allowed_scopes(user)
+    return [s for s in scopes if s in allowed] or [s for s in allowed if s != "audio:run"]
+
+
 def _describe(req: oauth.AuthorizeRequest, allowed: bool) -> AuthorizeInfo:
     from urllib.parse import urlsplit
 
@@ -107,6 +113,7 @@ def authorize_info(request: Request, user: CurrentUser, repos: Repos) -> Authori
         req = oauth.validate_authorize(repos, dict(request.query_params))
     except oauth.AuthorizeError as exc:
         return AuthorizeInfo(ok=False, error=exc.description, redirect_to=exc.redirect_to)
+    req.scopes = _grantable(req.scopes, user)
     return _describe(req, has_mcp_access(user))
 
 
@@ -128,6 +135,7 @@ def authorize_decision(data: AuthorizeDecision, user: CurrentUser, repos: Repos)
             status.HTTP_403_FORBIDDEN,
             "El acceso por MCP es experimental: de momento solo está disponible para administradores.",
         )
+    req.scopes = _grantable(req.scopes, user)
     code = oauth.issue_code(repos, req, user)
     audit.record(repos, user, "oauth.authorize", req.client.client_id, req.client.client_name)
     return AuthorizeResult(redirect_to=req.redirect(code=code))

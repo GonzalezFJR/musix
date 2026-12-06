@@ -12,7 +12,8 @@ from fastapi import APIRouter, HTTPException, status
 from .. import audit
 from ..config import get_settings
 from ..deps import McpUser, Repos
-from ..models import SCOPE_PROJECTS_READ, SCOPE_PROJECTS_WRITE, ApiToken, utcnow
+from ..access import allowed_scopes
+from ..models import SCOPE_AUDIO_RUN, SCOPE_PROJECTS_READ, SCOPE_PROJECTS_WRITE, ApiToken, utcnow
 from ..schemas import ApiTokenCreate, ApiTokenCreated, ApiTokenRead
 from ..security import PAT_PREFIX, hash_token, new_personal_token
 
@@ -48,7 +49,8 @@ def create_token(data: ApiTokenCreate, user: McpUser, repos: Repos) -> ApiTokenC
         name=data.name.strip(),
         token_hash=hash_token(secret),
         prefix=secret[: len(PAT_PREFIX) + 4],
-        scopes=[SCOPE_PROJECTS_READ] + ([SCOPE_PROJECTS_WRITE] if data.write else []),
+        scopes=[SCOPE_PROJECTS_READ] + ([SCOPE_PROJECTS_WRITE] if data.write else [])
+        + ([SCOPE_AUDIO_RUN] if data.audio and SCOPE_AUDIO_RUN in allowed_scopes(user) else []),
         created_at=now,
         expires_at=now + timedelta(days=data.expires_in_days) if data.expires_in_days else None,
     )

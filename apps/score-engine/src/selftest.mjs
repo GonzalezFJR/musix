@@ -6,6 +6,7 @@ import { scoreToIr } from "./ir.mjs";
 import { affectedBy, applyOps } from "./ops.mjs";
 import { overview, readBars } from "./read.mjs";
 import { writeBars } from "./write.mjs";
+import { exportScore, importBytes, trackMidis } from "./transfer.mjs";
 
 let n = 0;
 const ok = (m) => { n++; console.log(`  ✓ ${m}`); };
@@ -229,6 +230,25 @@ const ok = (m) => { n++; console.log(`  ✓ ${m}`); };
   assert.equal(a.structure, false);
   assert.equal(affectedBy([{ op: "appendBar" }], [{}]).structure, true);
   ok("affectedBy agrupa compases tocados por pista");
+}
+
+// ── Importar / exportar ficheros (M4) ────────────────────────────
+{
+  const base = newScore({ title: "Riff", tuning: [64, 59, 55, 50, 45, 40] });
+  const s = writeBars(base, { track: 0, from: 0, alphatex: "3.6.4 5.6.4 3.6.4 0.6.4 | 5.5.2 3.5.2" }).score;
+  for (const fmt of ["gp", "musescore", "alphatex"]) {
+    const back = importBytes(exportScore(s, fmt).bytes);
+    assert.equal(back.masterBars.length, 2, fmt);
+    assert.equal(back.tracks[0].staves[0].bars[0].voices[0].beats.length, 4, fmt);
+  }
+  ok("exportar a GP, MuseScore y alphaTex y volver a importar conserva compases y notas");
+
+  const midi = exportScore(s, "midi").bytes;
+  assert.equal(String.fromCharCode(...midi.slice(0, 4)), "MThd");
+  assert.deepEqual(trackMidis(s).map((t) => t.track), [0]);
+  assert.throws(() => trackMidis(s, [3]), /fuera de rango/);
+  assert.throws(() => importBytes(new TextEncoder().encode("esto no es una partitura {{{")), /No se pudo leer/);
+  ok("MIDI completo y por pista; errores legibles");
 }
 
 console.log(`\nOK — ${n} grupos de aserciones pasados`);

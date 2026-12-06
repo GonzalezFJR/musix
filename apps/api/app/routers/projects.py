@@ -20,12 +20,16 @@ from ..schemas import (
     VersionRead,
     VersionRestore,
 )
-from ..services import midi_convert, score_engine, score_store
+from ..services import importer, score_engine, score_store
+from ..services.limits import MB, read_capped
 from ..storage import get_storage, original_key
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
+
+MAX_SCORE_FILE_BYTES = 20 * MB  # GP, MusicXML, MuseScore… (los reales pesan KB)
+MAX_MIDI_BYTES = 5 * MB
 
 # Extensiones de import soportadas (las parsea AlphaTab en el cliente).
 SUPPORTED_IMPORT = {
@@ -161,20 +165,13 @@ def build_project_from_midi(
     """
     if folder_id is not None:
         _validate_folder(folder_id, user.id, repos)
-    spec = midi_convert.midi_to_score(midi_bytes, title=title)
     try:
-        result = score_engine.apply(None, spec["ops"], spec["meta"])
-    except score_engine.ScoreEngineError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"MIDI no convertible: {exc}") from exc
+        return importer.create_project(repos, user.id, f"{title or 'midi'}.mid", midi_bytes, title=title,
+                                       folder_id=folder_id, label="Importado de MIDI")
+    except importer.ImportFailed as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     except score_engine.ScoreEngineUnavailable as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f"score-engine no disponible: {exc}") from exc
-
-    project = repos.projects.create(
-        Project(owner_id=user.id, title=spec["meta"]["title"], folder_id=folder_id, has_score=True)
-    )
-    score_store.save(project, result["score"], repos=repos, source="import", label="Importado de MIDI",
-                     expected=None, canonical=True)
-    return project
 
 
 @router.post("/from-midi", response_model=ProjectRead, status_code=status.HTTP_201_CREATED)
@@ -189,7 +186,7 @@ async def create_project_from_midi(
     ext = Path(file.filename or "").suffix.lower()
     if ext not in (".mid", ".midi"):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Sube un fichero .mid/.midi")
-    data = await file.read()
+    data = await read_capped(file, MAX_MIDI_BYTES, "El MIDI")
     project = build_project_from_midi(data, title or Path(file.filename or "").stem, folder_id, user, repos)
     return _read(project)
 
@@ -333,7 +330,7 @@ async def upload_file(
             status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             f"Formato no soportado: {ext or '(sin extensión)'}",
         )
-    data = await file.read()
+    data = await read_capped(file, MAX_SCORE_FILE_BYTES)
     get_storage().put(original_key(user.id, project_id, ext), data)
     project.original_filename = file.filename
     project.updated_at = utcnow()

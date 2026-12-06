@@ -7,6 +7,7 @@ const KIND_LABEL: Record<AudioKind, string> = {
   analysis: "Análisis",
   separation: "Separación de pistas",
   transcription: "Transcripción a MIDI",
+  render: "Render MP3",
 };
 const KINDS: AudioKind[] = ["analysis", "separation", "transcription"];
 

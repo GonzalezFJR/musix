@@ -273,7 +273,8 @@ export interface AdminContactList {
 }
 
 // ── Audio Lab ──────────────────────────────────────────────────
-export type AudioKind = "analysis" | "separation" | "transcription";
+// `render`: MP3 de una partitura, encargado desde un asistente (MCP).
+export type AudioKind = "analysis" | "separation" | "transcription" | "render";
 export type AudioJobStatus = "queued" | "running" | "done" | "error";
 export interface AudioEngine {
   id: string;
@@ -547,8 +548,8 @@ export const api = {
   tokens() {
     return request<ApiToken[]>("/tokens");
   },
-  createToken(name: string, expires_in_days: number | null, write = true) {
-    return request<ApiTokenCreated>("/tokens", jsonBody("POST", { name, expires_in_days, write }));
+  createToken(name: string, expires_in_days: number | null, write = true, audio = false) {
+    return request<ApiTokenCreated>("/tokens", jsonBody("POST", { name, expires_in_days, write, audio }));
   },
   revokeToken(id: string) {
     return request<void>(`/tokens/${id}`, { method: "DELETE" });

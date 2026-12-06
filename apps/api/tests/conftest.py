@@ -48,6 +48,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app import database, db, storage  # noqa: E402
 from app.main import app  # noqa: E402
 from app.routers import auth as auth_router  # noqa: E402
+from app.routers import contact as contact_router  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -60,7 +61,11 @@ def _clean_state(monkeypatch):
     shutil.rmtree(_TMP / "files", ignore_errors=True)
     database.init_db()  # siembra el admin de ADMIN_USERNAME
     auth_router.login_limiter._hits.clear()
+    auth_router.forgot_limiter_email.reset()
+    auth_router.forgot_limiter_ip.reset()
+    contact_router.contact_limiter.reset()
     monkeypatch.setattr(auth_router, "verify_turnstile", lambda *a, **k: True)
+    monkeypatch.setattr(contact_router, "verify_turnstile", lambda *a, **k: True)
     yield
 
 

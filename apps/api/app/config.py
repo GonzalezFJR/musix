@@ -53,6 +53,14 @@ class Settings(BaseSettings):
     mcp_writes_per_hour: int = 300
     # Días que un proyecto borrado pasa en la papelera antes de purgarse.
     trash_days: int = 30
+    # Trabajos de audio (Audio Lab y render MP3) por usuario: en curso a la vez y
+    # creados en 24 h. minibox es CPU: cada uno ocupa el worker un rato.
+    audio_jobs_active: int = 3
+    audio_jobs_per_day: int = 30
+    # Enlaces de subida y descarga firmados (MCP): minutos de vida.
+    transfer_link_minutes: int = 60
+    # Tope de lo que se descarga de una URL (importar partitura o audio).
+    fetch_max_mb: int = 25
     # OAuth para clientes MCP (Claude.ai, ChatGPT…). Musix es su propio servidor de
     # autorización; se activa junto con el MCP.
     oauth_access_token_minutes: int = 60

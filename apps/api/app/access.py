@@ -15,7 +15,7 @@ Centralizado aquí para que routers, deps y esquemas usen la misma regla.
 from __future__ import annotations
 
 from .config import get_settings
-from .models import User
+from .models import SCOPE_AUDIO_RUN, TOKEN_SCOPES, User
 
 
 def is_superadmin_email(email: str) -> bool:
@@ -33,3 +33,9 @@ def has_experimental_access(user: User) -> bool:
 def has_mcp_access(user: User) -> bool:
     settings = get_settings()
     return settings.mcp_enabled and user.role in settings.mcp_role_set
+
+
+def allowed_scopes(user: User) -> list[str]:
+    """Permisos MCP que este usuario puede conceder: los de audio solo si su rol
+    tiene acceso a lo experimental. Se aplica al autorizar y en cada llamada."""
+    return [s for s in TOKEN_SCOPES if s != SCOPE_AUDIO_RUN or has_experimental_access(user)]

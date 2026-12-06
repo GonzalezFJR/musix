@@ -108,7 +108,7 @@ def test_metadata_is_discoverable_from_the_mcp_endpoint(client):
     prm = client.get("/.well-known/oauth-protected-resource/mcp").json()
     assert prm["resource"] == RESOURCE
     assert prm["authorization_servers"] == [BASE]  # sin barra final: se compara como texto
-    assert prm["scopes_supported"] == ["projects:read", "projects:write"]
+    assert prm["scopes_supported"] == ["projects:read", "projects:write", "audio:run"]
 
     meta = client.get("/.well-known/oauth-authorization-server").json()
     assert meta["issuer"] == BASE
@@ -361,9 +361,11 @@ def test_password_reset_closes_sessions(client, user_headers, repos):
     from datetime import timedelta
 
     from app.models import PasswordResetToken, utcnow
+    from app.security import hash_token
 
     ana = repos.users.get_by_email("ana@example.com")
-    repos.reset_tokens.create(PasswordResetToken(token="t0k3n", user_id=ana.id, email=ana.email,
+    # En BD solo vive el hash del secreto del enlace.
+    repos.reset_tokens.create(PasswordResetToken(token=hash_token("t0k3n"), user_id=ana.id, email=ana.email,
                                                  expires_at=utcnow() + timedelta(hours=1)))
     resp = client.post("/api/auth/reset-password",
                        json={"token": "t0k3n", "password": "otra-clave-larga", "captcha_token": "x"})

@@ -98,7 +98,9 @@ class Invitation(BaseModel):
 # Permisos que puede llevar un token personal (y, en el futuro, uno de OAuth).
 SCOPE_PROJECTS_READ = "projects:read"
 SCOPE_PROJECTS_WRITE = "projects:write"
-TOKEN_SCOPES = (SCOPE_PROJECTS_READ, SCOPE_PROJECTS_WRITE)
+# Trabajos en el servidor (Audio Lab y render MP3): solo roles experimentales.
+SCOPE_AUDIO_RUN = "audio:run"
+TOKEN_SCOPES = (SCOPE_PROJECTS_READ, SCOPE_PROJECTS_WRITE, SCOPE_AUDIO_RUN)
 
 
 class ApiToken(BaseModel):
@@ -269,6 +271,7 @@ class LoginEvent(BaseModel):
 class PasswordResetToken(BaseModel):
     """Token de recuperación de contraseña. Caduca por TTL nativo de DynamoDB."""
 
+    # sha256 del secreto que va en el enlace (el secreto no se guarda).
     token: str
     user_id: str
     email: str

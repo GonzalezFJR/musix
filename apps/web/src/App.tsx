@@ -22,6 +22,7 @@ const OAuthAuthorizePage = lazy(() => import("./pages/OAuthAuthorizePage"));
 const RegisterPage = lazy(() => import("./pages/RegisterPage"));
 const ResetPasswordPage = lazy(() => import("./pages/ResetPasswordPage"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
+const UploadPage = lazy(() => import("./pages/UploadPage"));
 
 function Loading() {
   return <div className="flex h-full items-center justify-center text-slate-400">Cargando…</div>;
@@ -74,6 +75,8 @@ export default function App() {
       <Route path="/auth/callback" element={<AuthCallbackPage />} />
       {/* Consentimiento OAuth de clientes MCP (pide login si hace falta). */}
       <Route path="/oauth/authorize" element={<OAuthAuthorizePage />} />
+      {/* Subida de ficheros para un asistente MCP: el enlace firmado es la credencial. */}
+      <Route path="/upload/:token" element={<UploadPage />} />
 
       {/* Protegidas */}
       <Route

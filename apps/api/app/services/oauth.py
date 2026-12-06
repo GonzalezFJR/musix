@@ -52,6 +52,7 @@ from ..security import create_mcp_token, hash_token
 SCOPE_LABELS = {
     "projects:read": "Ver tus proyectos, carpetas y partituras",
     "projects:write": "Crear, editar, mover y borrar proyectos (con historial para deshacer)",
+    "audio:run": "Lanzar trabajos de audio en el servidor: transcribir, analizar y generar MP3",
 }
 
 CODE_TTL = timedelta(minutes=5)

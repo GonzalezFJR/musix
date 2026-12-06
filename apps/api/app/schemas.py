@@ -361,6 +361,8 @@ class ApiTokenCreate(BaseModel):
     expires_in_days: Optional[int] = Field(default=90, ge=1, le=366)
     # Permitir también escribir (crear, editar, mover, borrar). Lectura siempre.
     write: bool = True
+    # Permitir lanzar trabajos de audio y render (solo si el rol tiene acceso).
+    audio: bool = False
 
 
 class ApiTokenRead(BaseModel):

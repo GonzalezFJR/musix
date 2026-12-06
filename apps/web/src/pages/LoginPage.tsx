@@ -14,6 +14,7 @@ const GOOGLE_ERRORS: Record<string, string> = {
     "Esa cuenta de Google no tiene acceso. El registro es por invitación: pide una a un administrador.",
   email_not_verified: "Google no ha verificado ese email, así que no podemos usarlo para entrar.",
   google_failed: "No se pudo completar el inicio de sesión con Google. Inténtalo de nuevo.",
+  google_cancelled: "Has cancelado el inicio de sesión con Google.",
 };
 
 export default function LoginPage() {

@@ -86,14 +86,16 @@ RUN if [ "$INSTALL_SEPARATION" = "true" ]; then \
         pip install demucs "audio-separator[cpu]"; \
     else echo "separación no instalada (INSTALL_SEPARATION=false)"; fi
 
-# Engines de TRANSCRIPCIÓN mp3→MIDI, opcionales. Basic Pitch (CPU) con backend ONNX.
-# NOTA: basic-pitch fija versiones antiguas de numpy/TF y su instalación puede
-# fallar en Python 3.12. Por eso es tolerante: si falla, el engine queda "no
-# disponible" en vez de romper la imagen (ver docs/AUDIO-ENGINES.md).
+# Engines de TRANSCRIPCIÓN mp3→MIDI. Basic Pitch (CPU) con backend ONNX: ligero
+# (~60 MB, sin TensorFlow) y rápido. Su metadata exige TensorFlow < 2.15.1, que no
+# existe para Python 3.12, y pip retrocedería a la 0.3.0 (que compila numpy 1.23 y
+# falla); por eso se instala sin dependencias y se añaden a mano las que usa en
+# tiempo de ejecución. resampy < 0.4.3 importa pkg_resources (setuptools < 81).
 ARG INSTALL_TRANSCRIPTION=false
 RUN if [ "$INSTALL_TRANSCRIPTION" = "true" ]; then \
-        pip install "basic-pitch[onnx]" onnxruntime \
-        || echo "basic-pitch no instalable en esta plataforma; engine deshabilitado"; \
+        pip install --no-deps "basic-pitch==0.4.0" \
+        && pip install onnxruntime mir_eval pretty_midi "resampy<0.4.3" "setuptools<81" librosa \
+        && python -c "from basic_pitch import ICASSP_2022_MODEL_PATH as m; assert str(m).endswith('.onnx'), m"; \
     else echo "transcripción no instalada (INSTALL_TRANSCRIPTION=false)"; fi
 
 # Código de la aplicación (solo el paquete; las dependencias ya están).

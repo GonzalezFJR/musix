@@ -1,0 +1,45 @@
+# Chequeo externo de producción (O8): cada 15 minutos comprueba que mu6.es responde
+# y que el servidor no se ha quedado sin disco. Si falla, la ejecución sale en rojo y
+# GitHub avisa por email a quien editó este fichero por última vez (Settings →
+# Notifications → Actions). GitHub puede retrasar las ejecuciones programadas unos
+# minutos, y las desactiva tras 60 días sin actividad en el repo: se reactivan desde
+# la pestaña Actions.
+name: Uptime
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: mu6.es
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Comprobar web, API, disco y MCP
+        env:
+          BASE: https://mu6.es
+        run: |
+          set -u
+          # Tres intentos separados para no avisar por un fallo de red puntual.
+          check() {
+            health=$(curl -sS --max-time 15 "$BASE/api/health") || return 1
+            echo "health: $health"
+            echo "$health" | grep -q '"status":"ok"' || return 1
+            code=$(curl -sS -o /tmp/index.html -w '%{http_code}' --max-time 15 "$BASE/") || return 1
+            [ "$code" = 200 ] && grep -q 'id="root"' /tmp/index.html || { echo "web: HTTP $code"; return 1; }
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -X POST "$BASE/mcp" \
+              -H 'Content-Type: application/json' -d '{}') || return 1
+            [ "$code" = 401 ] || { echo "mcp: HTTP $code (se esperaba 401)"; return 1; }
+          }
+          for i in 1 2 3; do
+            if check; then echo "OK"; exit 0; fi
+            echo "intento $i fallido"; sleep 30
+          done
+          echo "::error::mu6.es no responde bien (o queda poco disco en minibox): mira el log de este paso"
+          exit 1
