@@ -277,14 +277,20 @@ function Fingering({ svc, sel }: PanelSectionProps) {
   );
 }
 
+/** Sección de un tipo de instrumento: sin selección se muestra; en otro instrumento, se oculta. */
+function onlyIf(sel: EditorSelection, test: (b: NonNullable<ReturnType<typeof anyBeat>>) => boolean) {
+  const b = anyBeat(sel);
+  return !b || test(b);
+}
+
 export const noteExtension: EditorExtension = {
   id: "note",
   actions: noteActions,
   sections: [
     { id: "note.rhythmPitch", tab: "note", title: "Ritmo y altura", order: 110, Component: RhythmPitch },
     { id: "note.ornaments", tab: "note", title: "Articulación y adornos", order: 120, Component: ArticulationOrnaments },
-    { id: "note.strings", tab: "note", title: "Efectos de cuerda", order: 130, Component: StringEffects },
-    { id: "note.keyboard", tab: "note", title: "Teclado", order: 140, Component: Keyboard },
+    { id: "note.strings", tab: "note", title: "Efectos de cuerda", order: 130, Component: StringEffects, when: (sel) => onlyIf(sel, isStringedBeat) },
+    { id: "note.keyboard", tab: "note", title: "Teclado", order: 140, Component: Keyboard, when: (sel) => onlyIf(sel, isKeyboardBeat) },
     { id: "note.fingering", tab: "note", title: "Digitación", order: 150, Component: Fingering },
   ],
 };

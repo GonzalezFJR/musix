@@ -62,16 +62,36 @@ export function hitTest(
   if (!bb || !bar) return { kind: "page", ...base };
   const trackIndex = bar.staff.track.index;
   const barIndex = mb.index;
-  // Zona por encima de las líneas (número de compás, tempo, repeticiones): el compás.
-  if (y < bb.visualBounds.y - 4) {
+  // El beat se busca en ESTE pentagrama (getBeatAtPos de AlphaTab devuelve el de la
+  // primera pista aunque se pinche en otra).
+  const beat = beatInBar(bb, x);
+  const note = beat ? lookup.getNoteAtPos(beat, x, y) : null;
+  // Zona por encima de las líneas (número de compás, tempo, repeticiones): el compás,
+  // salvo que haya una nota (las agudas se pintan ahí).
+  if (!note && y < bb.visualBounds.y - 4) {
     const first = bar.voices[0]?.beats[0] ?? null;
     return { kind: "bar", barIndex, trackIndex, beat: first, ...base };
   }
-  const beat = lookup.getBeatAtPos(x, y);
   if (!beat) return { kind: "bar", barIndex, trackIndex, ...base };
   if (multi.length > 1 && multi.includes(beat)) return { kind: "selection", beat, barIndex, trackIndex, ...base };
-  const note = lookup.getNoteAtPos(beat, x, y);
   return { kind: note ? "note" : "beat", beat, note, barIndex, trackIndex, ...base };
+}
+
+/** Beat del pentagrama `bb` bajo la x (o el más cercano), de la 1ª voz con contenido. */
+function beatInBar(bb: BarBounds, x: number): Beat | null {
+  let best: Beat | null = null;
+  let bestD = Infinity;
+  for (const bt of bb.beats) {
+    if (bt.beat.isEmpty) continue;
+    const b = bt.realBounds;
+    const d = x < b.x ? b.x - x : x > b.x + b.w ? x - (b.x + b.w) : 0;
+    // Ante empate gana la voz más baja (la 1ª suele ser la que se edita).
+    if (d < bestD || (d === bestD && best && bt.beat.voice.index < best.voice.index)) {
+      bestD = d;
+      best = bt.beat;
+    }
+  }
+  return best;
 }
 
 /**
