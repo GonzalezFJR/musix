@@ -49,6 +49,10 @@ class Settings(BaseSettings):
     # Tokens personales vivos por usuario, y días que se conserva el registro.
     mcp_max_tokens_per_user: int = 10
     mcp_log_ttl_days: int = 30
+    # Escrituras de partitura por usuario y hora desde el MCP (cada una deja versión).
+    mcp_writes_per_hour: int = 300
+    # Días que un proyecto borrado pasa en la papelera antes de purgarse.
+    trash_days: int = 30
     # OAuth para clientes MCP (Claude.ai, ChatGPT…). Musix es su propio servidor de
     # autorización; se activa junto con el MCP.
     oauth_access_token_minutes: int = 60

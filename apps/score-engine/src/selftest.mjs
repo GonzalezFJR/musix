@@ -1,10 +1,11 @@
 // Autotest del sidecar: compone, valida, round-trip y comprueba errores.
 // Ejecutar: npm run selftest  (o: node src/selftest.mjs)
 import assert from "node:assert";
-import { newScore, toJsonObject, fromJsonObject, finish } from "./build.mjs";
+import { M, makeEmptyBar, newScore, toJsonObject, fromJsonObject, finish } from "./build.mjs";
 import { scoreToIr } from "./ir.mjs";
-import { applyOps } from "./ops.mjs";
+import { affectedBy, applyOps } from "./ops.mjs";
 import { overview, readBars } from "./read.mjs";
+import { writeBars } from "./write.mjs";
 
 let n = 0;
 const ok = (m) => { n++; console.log(`  ✓ ${m}`); };
@@ -136,6 +137,98 @@ const ok = (m) => { n++; console.log(`  ✓ ${m}`); };
   assert.throws(() => readBars(score, { track: 0, from: 40 }), /compás 40/);
   assert.throws(() => readBars(score, { track: 0, from: 5, to: 2 }), /menor/);
   ok("read rechaza pistas y rangos inexistentes");
+}
+
+// 7) write: escritura por rangos desde alphaTex
+{
+  const guitar = () => {
+    const s = newScore({ title: "W", tempo: 90, tuning: [64, 59, 55, 50, 45, 40], trackName: "Gtr" });
+    applyOps(s, [
+      { op: "addTrack", name: "Bajo", midiProgram: 33, tuning: [43, 38, 33, 28] },
+      { op: "appendBar" }, { op: "appendBar" }, { op: "appendBar" },
+      { op: "addBeat", track: 0, bar: 1, duration: "half", notes: [{ string: 1, fret: 5 }] },
+      { op: "addBeat", track: 0, bar: 1, duration: "half", notes: [{ string: 1, fret: 5, tie: true }] },
+      { op: "addBeat", track: 0, bar: 2, duration: "whole", notes: [{ string: 1, fret: 5, tie: true }] },
+    ]);
+    return finish(s);
+  };
+  const reload = (s) => finish(fromJsonObject(toJsonObject(s)));
+
+  // Sin cabecera: la pista pone afinación y pentagrama; cuerda 6 = la grave (E2).
+  let s = reload(guitar());
+  let w = writeBars(s, { track: 0, from: 0, alphatex: "3.6.4 0.6.4 3.6.4 5.5.4" });
+  assert.deepEqual(w.summary.changedBars, [0]);
+  assert.equal(w.summary.notes[0], 4);
+  const first = w.score.tracks[0].staves[0].bars[0].voices[0].beats[0].notes[0];
+  assert.equal(first.realValue, 43, "3.6 en guitarra estándar = G2");
+  assert.equal(w.score.tracks[1].staves[0].bars.length, 4, "las demás pistas no cambian");
+  ok("write sin cabecera usa la afinación de la pista y solo toca el compás escrito");
+
+  // Escribir lo mismo que se lee no cambia nada (tampoco las ligaduras entre compases).
+  s = reload(guitar());
+  const before = JSON.stringify(toJsonObject(s));
+  const r = readBars(s, { track: 0, from: 1, to: 2 });
+  w = writeBars(s, { track: 0, from: 1, to: 2, alphatex: r.content });
+  assert.deepEqual(w.summary.changedBars, []);
+  assert.equal(JSON.stringify(toJsonObject(w.score)), before);
+  ok("write de lo leído es la identidad exacta");
+
+  // Reescribir el compás 1 mantiene la ligadura que entra en el 2 (se re-enlaza).
+  s = reload(guitar());
+  w = writeBars(s, { track: 0, from: 1, to: 1, alphatex: "5.6.2 5.6{t}.2" });
+  const tied = w.score.tracks[0].staves[0].bars[2].voices[0].beats[0].notes[0];
+  assert.ok(tied.isTieDestination && tied.tieOrigin, "la ligadura del compás 2 sigue enlazada");
+  ok("write re-enlaza ligaduras que cruzan el borde del rango");
+
+  // Pasado el final: la partitura crece; los compases vacíos del final se rellenan.
+  s = reload(guitar());
+  w = writeBars(s, { track: 0, from: 4, to: 6, alphatex: "0.6.1 |" });
+  assert.equal(w.summary.addedBars, 3);
+  assert.equal(w.score.masterBars.length, 7);
+  for (const tr of w.score.tracks) assert.equal(tr.staves[0].bars.length, 7);
+  assert.equal(w.summary.notes[4], 1);
+  assert.equal(w.summary.notes[6], 0);
+  ok("write más allá del final añade compases en todas las pistas");
+
+  // Errores: texto inválido (línea relativa al texto del cliente), demasiados compases.
+  s = reload(guitar());
+  assert.throws(() => writeBars(s, { track: 0, from: 0, alphatex: "3.6.4 |\n3.6.4 3.6{zz" }), /línea 2/);
+  assert.throws(() => writeBars(s, { track: 0, from: 0, to: 0, alphatex: "3.6.1 | 3.6.1" }), /2 compases/);
+  assert.throws(() => writeBars(s, { track: 0, from: 9, alphatex: "3.6.1" }), /final/);
+  assert.throws(() => writeBars(s, { track: 0, from: 0, alphatex: "  " }), /vacío/);
+  ok("write rechaza texto inválido, rangos imposibles y textos vacíos");
+}
+
+// 8) ops: cuerdas desde la aguda (MCP), compases en pistas de varios pentagramas, afectados
+{
+  const s = newScore({ tuning: [64, 59, 55, 50, 45, 40] });
+  applyOps(s, [{ op: "addBeat", track: 0, bar: 0, duration: "whole", notes: [{ string: 6, fret: 3 }] }], { stringsFromTop: true });
+  finish(s);
+  assert.equal(s.tracks[0].staves[0].bars[0].voices[0].beats[0].notes[0].realValue, 43);
+  assert.throws(() => applyOps(s, [{ op: "addBeat", track: 0, bar: 0, notes: [{ string: 7, fret: 0 }] }], { stringsFromTop: true }), /Cuerda no válida/);
+  const ir = JSON.parse(readBars(s, { track: 0, format: "ir", stringsFromTop: true }).content);
+  assert.equal(ir.bars[0].voices[0][0].notes[0].string, 6);
+  ok("stringsFromTop numera las cuerdas como alphaTex en ops e IR");
+
+  const p = newScore({});
+  const lower = new M.Staff();
+  p.tracks[0].addStaff(lower);
+  lower.addBar(makeEmptyBar(p, 0));
+  finish(p);
+  applyOps(p, [{ op: "appendBar" }, { op: "insertBar", at: 0 }, { op: "removeBar", index: 2 }]);
+  finish(p);
+  assert.deepEqual(p.tracks[0].staves.map((st) => st.bars.length), [2, 2]);
+  ok("las operaciones de compás mantienen alineados todos los pentagramas");
+
+  const ops = [
+    { op: "addBeat", track: 0, bar: 3, notes: [] }, { op: "addBeat", track: 0, bar: 4 },
+    { op: "addBeat", track: 0, bar: 7 }, { op: "setBarSection", index: 2, text: "Coro" },
+  ];
+  const a = affectedBy(ops, ops.map(() => ({})));
+  assert.deepEqual(a.ranges, [{ masterBars: true, from: 2, to: 2 }, { track: 0, from: 3, to: 4 }, { track: 0, from: 7, to: 7 }]);
+  assert.equal(a.structure, false);
+  assert.equal(affectedBy([{ op: "appendBar" }], [{}]).structure, true);
+  ok("affectedBy agrupa compases tocados por pista");
 }
 
 console.log(`\nOK — ${n} grupos de aserciones pasados`);

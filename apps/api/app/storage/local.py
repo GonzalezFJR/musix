@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+import threading
 from pathlib import Path
 
-from .base import StorageBackend
+from .base import PreconditionFailed, StorageBackend
+
+# Un solo proceso escribe partituras (la API): un cerrojo basta para que comparar y
+# escribir sea atómico. La escritura va a un temporal + rename (nunca a medias).
+_put_if_lock = threading.Lock()
 
 
 class LocalStorage(StorageBackend):
@@ -23,7 +29,19 @@ class LocalStorage(StorageBackend):
     def put(self, key: str, data: bytes) -> None:
         p = self._path(key)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(data)
+        tmp = p.with_name(f".{p.name}.{threading.get_ident()}.tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, p)
+
+    def put_if(self, key: str, data: bytes, *, previous: bytes) -> None:
+        with _put_if_lock:
+            try:
+                current = self.get(key)
+            except FileNotFoundError as exc:
+                raise PreconditionFailed(key) from exc
+            if current != previous:
+                raise PreconditionFailed(key)
+            self.put(key, data)
 
     def get(self, key: str) -> bytes:
         p = self._path(key)

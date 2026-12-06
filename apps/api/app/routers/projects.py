@@ -1,14 +1,29 @@
 import json
+import logging
 import tempfile
+from datetime import timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, Form, HTTPException, Response, UploadFile, status
 
+from ..config import get_settings
 from ..deps import CurrentUser, ExperimentalUser, Repos
 from ..models import Project, utcnow
-from ..schemas import ProjectCreate, ProjectRead, ProjectSaved, ProjectSummary, ProjectUpdate
+from ..schemas import (
+    ProjectCreate,
+    ProjectRead,
+    ProjectSaved,
+    ProjectSummary,
+    ProjectUpdate,
+    ScoreState,
+    TrashedProject,
+    VersionRead,
+    VersionRestore,
+)
 from ..services import midi_convert, score_engine, score_store
-from ..storage import get_storage, original_key, project_prefix
+from ..storage import get_storage, original_key
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -70,21 +85,55 @@ def _validate_folder(folder_id: str, user_id: str, repos) -> None:
 
 def _read(project: Project) -> ProjectRead:
     """Proyecto + partitura + ETag de la partitura."""
-    raw = score_store.load_raw(project)
+    stored = score_store.load(project)
     score: dict = {}
-    if raw is not None:
+    if stored is not None:
         try:
-            score = json.loads(raw)
+            score = json.loads(stored.raw)
         except ValueError:
-            raw = None
+            stored = None
     return ProjectRead(
-        **project.model_dump(), score=score, etag=score_store.etag_of(raw) if raw else None
+        **project.model_dump(exclude={"deleted_at"}), score=score, etag=stored.etag if stored else None
     )
+
+
+def _looks_like_score(score: dict) -> bool:
+    """Comprobación mínima de lo que manda el editor (D4): que sea un `.mu6` de
+    AlphaTab con pistas y compases. La validación completa (sidecar) cuesta un
+    proceso Node por guardado; la hacen las escrituras del MCP y la Score API."""
+    return isinstance(score.get("tracks"), list) and isinstance(score.get("masterbars"), list)
+
+
+def _purge_at(project: Project):
+    return project.deleted_at + timedelta(days=get_settings().trash_days)
+
+
+def _purge_expired(user_id: str, repos) -> list[Project]:
+    """Purga lo que lleva en la papelera más de TRASH_DAYS; devuelve el resto."""
+    now = utcnow()
+    kept = []
+    for project in repos.projects.list_trashed(user_id):
+        if _purge_at(project) > now:
+            kept.append(project)
+            continue
+        try:
+            score_store.purge(repos, project)
+        except Exception:  # noqa: BLE001 — se reintentará en la próxima visita
+            logger.exception("No se pudo purgar el proyecto %s", project.id)
+    return kept
 
 
 @router.get("", response_model=list[ProjectSummary])
 def list_projects(user: CurrentUser, repos: Repos) -> list[Project]:
     return repos.projects.list_for_owner(user.id)
+
+
+@router.get("/trash", response_model=list[TrashedProject])
+def list_trash(user: CurrentUser, repos: Repos) -> list[TrashedProject]:
+    """Proyectos borrados que aún se pueden recuperar (los caducados se purgan aquí)."""
+    kept = _purge_expired(user.id, repos)
+    kept.sort(key=lambda p: p.deleted_at, reverse=True)
+    return [TrashedProject(**p.model_dump(), purge_at=_purge_at(p)) for p in kept]
 
 
 @router.post("", response_model=ProjectRead, status_code=status.HTTP_201_CREATED)
@@ -123,7 +172,8 @@ def build_project_from_midi(
     project = repos.projects.create(
         Project(owner_id=user.id, title=spec["meta"]["title"], folder_id=folder_id, has_score=True)
     )
-    score_store.save(project, result["score"], canonical=True)
+    score_store.save(project, result["score"], repos=repos, source="import", label="Importado de MIDI",
+                     expected=None, canonical=True)
     return project
 
 
@@ -150,20 +200,73 @@ def get_project(project_id: str, user: CurrentUser, repos: Repos) -> ProjectRead
     return _read(project)
 
 
+CONFLICT_DETAIL = "La partitura ha cambiado en el servidor desde que la abriste"
+
+
+@router.get("/{project_id}/state", response_model=ScoreState)
+def score_state(project_id: str, user: CurrentUser, repos: Repos) -> ScoreState:
+    """ETag actual sin descargar la partitura (aviso de recarga del editor)."""
+    project = _owned(project_id, user.id, repos)
+    stored = score_store.load(project)
+    versions = repos.versions.list_for_project(project.id)
+    latest = versions[0] if versions and stored and versions[0].etag == stored.etag else None
+    return ScoreState(
+        etag=stored.etag if stored else None,
+        updated_at=project.updated_at,
+        last_source=latest.source if latest else None,
+        last_label=latest.label if latest else "",
+    )
+
+
+@router.get("/{project_id}/versions", response_model=list[VersionRead])
+def list_versions(project_id: str, user: CurrentUser, repos: Repos) -> list[VersionRead]:
+    project = _owned(project_id, user.id, repos)
+    stored = score_store.load(project)
+    current = stored.etag if stored else None
+    out, marked = [], False
+    for v in score_store.list_versions(repos, project):
+        is_current = not marked and v.etag == current
+        marked = marked or is_current
+        out.append(VersionRead(**v.model_dump(), current=is_current))
+    return out
+
+
+@router.post("/{project_id}/versions/{version_id}/restore", response_model=ProjectSaved)
+def restore_version(
+    project_id: str, version_id: str, data: VersionRestore, user: CurrentUser, repos: Repos
+) -> ProjectSaved:
+    project = _owned(project_id, user.id, repos)
+    version = repos.versions.get(project.id, version_id)
+    if version is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Versión no encontrada")
+    stored = score_store.load(project)
+    if data.expected_etag is not None and data.expected_etag != (stored.etag if stored else None):
+        raise HTTPException(status.HTTP_409_CONFLICT, CONFLICT_DETAIL)
+    try:
+        etag = score_store.restore(project, version, repos=repos, expected=stored)
+    except score_store.ScoreConflict as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, CONFLICT_DETAIL) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status.HTTP_410_GONE, "La copia de esa versión ya no existe") from exc
+    project.has_score = True
+    project.updated_at = utcnow()
+    project = repos.projects.update(project)
+    return ProjectSaved(**project.model_dump(), etag=etag)
+
+
 @router.patch("/{project_id}", response_model=ProjectSaved)
 def update_project(
     project_id: str, data: ProjectUpdate, user: CurrentUser, repos: Repos
 ) -> ProjectSaved:
     project = _owned(project_id, user.id, repos)
-    raw = score_store.load_raw(project)
-    etag = score_store.etag_of(raw) if raw is not None else None
+    stored = score_store.load(project)
+    etag = stored.etag if stored else None
     # Bloqueo optimista: si el cliente dice de qué versión partió y ya no es la
-    # guardada (otra pestaña, la Score API…), no se pisa nada.
+    # guardada (otra pestaña, un asistente vía MCP…), no se pisa nada.
     if data.score is not None and data.expected_etag is not None and data.expected_etag != etag:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "La partitura ha cambiado en el servidor desde que la abriste",
-        )
+        raise HTTPException(status.HTTP_409_CONFLICT, CONFLICT_DETAIL)
+    if data.score is not None and not _looks_like_score(data.score):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "La partitura no es válida (faltan pistas o compases)")
     if data.title is not None:
         project.title = data.title
     if data.artist is not None:
@@ -177,7 +280,13 @@ def update_project(
         _validate_folder(data.folder_id, user.id, repos)
         project.folder_id = data.folder_id
     if data.score is not None:
-        etag = score_store.save(project, data.score)
+        try:
+            etag = score_store.save(
+                project, data.score, repos=repos, source="editor",
+                expected=stored if data.expected_etag is not None else score_store.UNCHECKED,
+            )
+        except score_store.ScoreConflict as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, CONFLICT_DETAIL) from exc
         project.has_score = True
     project.updated_at = utcnow()
     project = repos.projects.update(project)
@@ -186,10 +295,31 @@ def update_project(
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_project(project_id: str, user: CurrentUser, repos: Repos) -> None:
+    """Manda el proyecto a la papelera (se purga solo pasados TRASH_DAYS)."""
     project = _owned(project_id, user.id, repos)
-    repos.projects.delete(project)
-    # Limpia ficheros del proyecto en el almacenamiento.
-    get_storage().delete_prefix(project_prefix(user.id, project_id))
+    project.deleted_at = utcnow()
+    repos.projects.update(project)
+
+
+@router.post("/{project_id}/restore", response_model=ProjectSummary)
+def restore_project(project_id: str, user: CurrentUser, repos: Repos) -> Project:
+    """Saca un proyecto de la papelera (a la raíz si su carpeta ya no existe)."""
+    project = repos.projects.get_owned(project_id, user.id, include_deleted=True)
+    if project is None or project.deleted_at is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No está en la papelera")
+    if project.folder_id and repos.folders.get_owned(project.folder_id, user.id) is None:
+        project.folder_id = None
+    project.deleted_at = None
+    return repos.projects.update(project)
+
+
+@router.delete("/{project_id}/purge", status_code=status.HTTP_204_NO_CONTENT)
+def purge_project(project_id: str, user: CurrentUser, repos: Repos) -> None:
+    """Borra del todo un proyecto que ya está en la papelera. Irreversible."""
+    project = repos.projects.get_owned(project_id, user.id, include_deleted=True)
+    if project is None or project.deleted_at is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No está en la papelera")
+    score_store.purge(repos, project)
 
 
 @router.post("/{project_id}/file", response_model=ProjectRead)

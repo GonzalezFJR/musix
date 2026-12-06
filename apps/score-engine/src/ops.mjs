@@ -36,24 +36,50 @@ function updateTrack(score, a) {
   if (a.balance != null) track.playbackInfo.balance = Math.max(0, Math.min(16, Number(a.balance)));
   if (a.mute != null) track.playbackInfo.isMute = !!a.mute;
   if (a.solo != null) track.playbackInfo.isSolo = !!a.solo;
-  if (Array.isArray(a.tuning)) track.staves[0].stringTuning.tunings = a.tuning.slice();
+  if (Array.isArray(a.tuning)) track.staves[0].stringTuning.tunings = a.tuning.map(pitchToMidi);
   return {};
 }
 
 function removeTrack(score, a) {
   getTrack(score, a.track);
+  if (score.tracks.length === 1) throw new Error("No se puede quitar la única pista");
   score.tracks.splice(a.track, 1);
+  relink(score);
   return {};
 }
 
 // ── Compases (master bars + bar por pista) ───────────────────────
+// Tras insertar o quitar compases/pistas a mano (splice), se rehacen los enlaces que
+// AlphaTab espera (padre, índice, anterior/siguiente), igual que addBar/addMasterBar.
+function relink(score) {
+  const masterBars = score.masterBars.splice(0);
+  for (const mb of masterBars) {
+    mb.previousMasterBar = null;
+    mb.nextMasterBar = null;
+    score.addMasterBar(mb);
+  }
+  score.tracks.forEach((track, i) => {
+    track.index = i;
+    track.score = score;
+    for (const staff of track.staves) {
+      const bars = staff.bars.splice(0);
+      for (const bar of bars) {
+        bar.previousBar = null;
+        bar.nextBar = null;
+        staff.addBar(bar);
+      }
+    }
+  });
+}
+
+// Las operaciones de compás tocan TODOS los pentagramas de cada pista (piano = 2).
 function appendBar(score, a) {
   const last = score.masterBars[score.masterBars.length - 1];
   const num = a.numerator ?? (last ? last.timeSignatureNumerator : 4);
   const den = a.denominator ?? (last ? last.timeSignatureDenominator : 4);
   score.addMasterBar(makeMasterBar(num, den));
   const idx = score.masterBars.length - 1;
-  for (const track of score.tracks) track.staves[0].addBar(makeEmptyBar(score, idx));
+  for (const track of score.tracks) for (const staff of track.staves) staff.addBar(makeEmptyBar(score, idx));
   return { bar: idx };
 }
 
@@ -63,14 +89,17 @@ function insertBar(score, a) {
   const num = a.numerator ?? (ref ? ref.timeSignatureNumerator : 4);
   const den = a.denominator ?? (ref ? ref.timeSignatureDenominator : 4);
   score.masterBars.splice(at, 0, makeMasterBar(num, den));
-  for (const track of score.tracks) track.staves[0].bars.splice(at, 0, makeEmptyBar(score, at));
+  for (const track of score.tracks) for (const staff of track.staves) staff.bars.splice(at, 0, makeEmptyBar(score, at));
+  relink(score);
   return { bar: at };
 }
 
 function removeBar(score, a) {
   if (a.index < 0 || a.index >= score.masterBars.length) throw new Error(`No existe el compás ${a.index}`);
+  if (score.masterBars.length === 1) throw new Error("No se puede quitar el único compás");
   score.masterBars.splice(a.index, 1);
-  for (const track of score.tracks) track.staves[0].bars.splice(a.index, 1);
+  for (const track of score.tracks) for (const staff of track.staves) staff.bars.splice(a.index, 1);
+  relink(score);
   return {};
 }
 
@@ -160,12 +189,24 @@ function clearBar(score, a) {
 }
 
 // ── Notas ────────────────────────────────────────────────────────
+// Cuerdas: el modelo de AlphaTab numera desde la más grave (1 = 6ª en guitarra); la
+// tablatura y alphaTex, desde la más aguda. Con `stringsFromTop` (lo usa el MCP) las
+// operaciones hablan como alphaTex y aquí se traduce.
+let stringsFromTop = false;
+
+function modelString(score, trackIndex, s) {
+  const value = Number(s);
+  const count = score.tracks[trackIndex].staves[0].stringTuning?.tunings?.length ?? 0;
+  if (!Number.isInteger(value) || value < 1 || (count && value > count)) {
+    throw new Error(`Cuerda no válida: ${s} (la pista tiene ${count} cuerdas)`);
+  }
+  return stringsFromTop && count ? count - value + 1 : value;
+}
+
 function addNoteTo(beat, n, score, trackIndex) {
   const note = new M.Note();
-  const staff = score.tracks[trackIndex].staves[0];
-  const isTab = staff.stringTuning && Array.isArray(staff.stringTuning.tunings) && staff.stringTuning.tunings.length > 0;
   if (n.string != null && n.fret != null) {
-    note.string = Number(n.string);
+    note.string = modelString(score, trackIndex, n.string);
     note.fret = Number(n.fret);
   } else if (n.pitch != null) {
     const { octave, tone } = midiToOctaveTone(pitchToMidi(n.pitch));
@@ -190,7 +231,7 @@ function updateNote(score, a) {
   const beat = getBeat(score, a.track, a.bar, a.voice ?? 0, a.beat);
   const note = beat.notes[a.note];
   if (!note) throw new Error(`No existe la nota ${a.note}`);
-  if (a.string != null) note.string = Number(a.string);
+  if (a.string != null) note.string = modelString(score, a.track, a.string);
   if (a.fret != null) note.fret = Number(a.fret);
   if (a.pitch != null) {
     const { octave, tone } = midiToOctaveTone(pitchToMidi(a.pitch));
@@ -216,14 +257,52 @@ const OPS = {
   addNote, updateNote, removeNote,
 };
 
-export function applyOps(score, ops) {
+export function applyOps(score, ops, options = {}) {
   const results = [];
-  ops.forEach((op, i) => {
-    const fn = OPS[op.op];
-    if (!fn) throw new Error(`Operación desconocida: ${op.op} (índice ${i})`);
-    results.push(fn(score, op) || {});
-  });
+  stringsFromTop = Boolean(options.stringsFromTop);
+  try {
+    ops.forEach((op, i) => {
+      const fn = OPS[op?.op];
+      if (!fn) throw new Error(`Operación desconocida: ${op?.op} (índice ${i})`);
+      try {
+        results.push(fn(score, op) || {});
+      } catch (err) {
+        throw new Error(`op ${i} (${op.op}): ${err.message}`);
+      }
+    });
+  } finally {
+    stringsFromTop = false;
+  }
   return results;
+}
+
+// Qué tocó un lote: compases por pista (para devolver solo eso) y si cambió la
+// estructura (compases o pistas añadidos/quitados), que desplaza los índices.
+const STRUCTURE_OPS = new Set(["appendBar", "insertBar", "removeBar", "addTrack", "removeTrack"]);
+const MASTERBAR_OPS = new Set(["setBarTime", "setBarSection"]);
+
+export function affectedBy(ops, results) {
+  const bars = new Map(); // track → Set(bar)
+  let structure = false, meta = false;
+  ops.forEach((op, i) => {
+    if (STRUCTURE_OPS.has(op.op)) structure = true;
+    if (op.op === "setMeta" || op.op === "updateTrack") meta = true;
+    const add = (t, b) => { if (!bars.has(t)) bars.set(t, new Set()); bars.get(t).add(b); };
+    if (Number.isInteger(op.track) && Number.isInteger(op.bar)) add(op.track, op.bar);
+    else if (MASTERBAR_OPS.has(op.op) && Number.isInteger(op.index)) add(-1, op.index);
+    else if (op.op === "addTrack" && results[i]?.track != null) meta = true;
+  });
+  const ranges = [];
+  for (const [track, set] of [...bars.entries()].sort((a, b) => a[0] - b[0])) {
+    const sorted = [...set].sort((a, b) => a - b);
+    let start = sorted[0], prev = sorted[0];
+    for (const b of sorted.slice(1).concat([null])) {
+      if (b !== null && b === prev + 1) { prev = b; continue; }
+      ranges.push(track < 0 ? { masterBars: true, from: start, to: prev } : { track, from: start, to: prev });
+      start = prev = b;
+    }
+  }
+  return { ranges, structure, meta };
 }
 
 export const OP_NAMES = Object.keys(OPS);

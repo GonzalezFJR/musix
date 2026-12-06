@@ -115,15 +115,46 @@ def read_bars(
     to_bar: Optional[int] = None,
     fmt: str = "alphatex",
     max_chars: int = 20000,
+    strings_from_top: bool = False,
 ) -> dict:
     """Un rango de compases de una pista, en alphaTex (compacto) o IR. Si no cabe en
-    `max_chars`, el sidecar acorta el rango y lo indica (`truncated`, `nextFrom`)."""
-    extra: dict[str, Any] = {"track": track, "from": from_bar, "format": fmt, "maxChars": max_chars}
+    `max_chars`, el sidecar acorta el rango y lo indica (`truncated`, `nextFrom`).
+    `strings_from_top`: en la IR, cuerda 1 = la más aguda (como en alphaTex)."""
+    extra: dict[str, Any] = {"track": track, "from": from_bar, "format": fmt, "maxChars": max_chars,
+                             "stringsFromTop": strings_from_top}
     if to_bar is not None:
         extra["to"] = to_bar
     data = _run_bytes("read", _with_raw_score(raw, extra))
     data.pop("ok", None)
     return data
+
+
+def apply_summary(
+    raw: Optional[bytes],
+    ops: list[dict],
+    *,
+    meta: Optional[dict] = None,
+    strings_from_top: bool = True,
+    preview_chars: int = 6000,
+) -> dict:
+    """Como `apply`, pero sin la IR entera: devuelve {results, score, summary} con qué
+    compases tocó el lote y un extracto en alphaTex de lo afectado (pensado para el
+    MCP). Sin `raw`, parte de una partitura nueva."""
+    extra: dict[str, Any] = {"ops": ops, "view": "summary", "stringsFromTop": strings_from_top,
+                             "previewChars": preview_chars}
+    if meta:
+        extra["meta"] = meta
+    body = _with_raw_score(raw, extra) if raw is not None else json.dumps(extra).encode()
+    return _run_bytes("apply", body)
+
+
+def write_bars(raw: bytes, *, track: int, from_bar: int, to_bar: Optional[int], alphatex: str) -> dict:
+    """Reescribe un rango de compases de una pista desde alphaTex (merge a tres bandas:
+    solo cambia lo que difiere de lo que devolvería read_bars). Devuelve {score, summary}."""
+    extra: dict[str, Any] = {"track": track, "from": from_bar, "alphatex": alphatex}
+    if to_bar is not None:
+        extra["to"] = to_bar
+    return _run_bytes("write", _with_raw_score(raw, extra), timeout=60.0)
 
 
 def available() -> bool:

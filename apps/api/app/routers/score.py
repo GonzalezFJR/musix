@@ -8,7 +8,9 @@ El editor del frontend consume el mismo `.mu6` vía `GET /api/projects/{id}`, as
 los cambios hechos por esta API se ven al abrir el proyecto.
 
 Concurrencia: bloqueo optimista por **ETag de contenido** (hash del `.mu6`). Envía
-`expected_etag` en las mutaciones para evitar pisar cambios concurrentes (→ 409).
+`expected_etag` en las mutaciones para evitar pisar cambios concurrentes (→ 409). La
+escritura es condicional en el propio almacenamiento, así que es atómica. Cada
+mutación deja una versión en el historial del proyecto.
 """
 
 from __future__ import annotations
@@ -27,8 +29,6 @@ from ..schemas import (
 )
 from ..services import score_engine as se
 from ..services import score_store
-from ..services.score_store import etag_of as _etag
-from ..services.score_store import load_raw as _load_raw
 
 router = APIRouter(prefix="/api/score", tags=["score"])
 
@@ -40,9 +40,13 @@ def _owned(project_id: str, user_id: str, repos) -> Project:
     return project
 
 
-def _store(project: Project, score: dict, repos) -> str:
+def _store(project: Project, score: dict, repos, expected, label: str) -> str:
     # Serialización canónica (claves ordenadas) → ETag estable.
-    etag = score_store.save(project, score, canonical=True)
+    try:
+        etag = score_store.save(project, score, repos=repos, source="api", label=label,
+                                expected=expected, canonical=True)
+    except score_store.ScoreConflict as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, "La partitura cambió mientras se editaba; reintenta") from exc
     if not project.has_score:
         project.has_score = True
     project.updated_at = utcnow()
@@ -76,11 +80,11 @@ def health(user: ExperimentalUser) -> dict:
 def get_score(project_id: str, user: ExperimentalUser, repos: Repos) -> ScoreReadResponse:
     """Devuelve la IR (vista de lectura) y el ETag actual de la partitura."""
     project = _owned(project_id, user.id, repos)
-    raw = _load_raw(project)
-    if raw is None:
+    stored = score_store.load(project)
+    if stored is None:
         return ScoreReadResponse(has_score=False)
-    ir = _engine_call(se.to_ir, json.loads(raw))["ir"]
-    return ScoreReadResponse(has_score=True, etag=_etag(raw), ir=ir)
+    ir = _engine_call(se.to_ir, json.loads(stored.raw))["ir"]
+    return ScoreReadResponse(has_score=True, etag=stored.etag, ir=ir)
 
 
 @router.post("/{project_id}/new", response_model=ScoreOpsResponse, status_code=status.HTTP_201_CREATED)
@@ -90,7 +94,7 @@ def new_score(project_id: str, data: ScoreNewRequest, user: ExperimentalUser, re
     if project.has_score and not data.force:
         raise HTTPException(status.HTTP_409_CONFLICT, "El proyecto ya tiene partitura (usa force=true)")
     result = _engine_call(se.new_score, data.meta or {})
-    etag = _store(project, result["score"], repos)
+    etag = _store(project, result["score"], repos, score_store.load(project), "Score API: partitura nueva")
     return ScoreOpsResponse(etag=etag, ir=result["ir"], results=[])
 
 
@@ -98,8 +102,8 @@ def new_score(project_id: str, data: ScoreNewRequest, user: ExperimentalUser, re
 def apply_ops(project_id: str, data: ScoreOpsRequest, user: ExperimentalUser, repos: Repos) -> ScoreOpsResponse:
     """Aplica un lote atómico de operaciones de edición y persiste el resultado."""
     project = _owned(project_id, user.id, repos)
-    raw = _load_raw(project)
-    current_etag = _etag(raw) if raw is not None else None
+    stored = score_store.load(project)
+    current_etag = stored.etag if stored is not None else None
 
     # Bloqueo optimista.
     if data.expected_etag is not None and data.expected_etag != current_etag:
@@ -108,7 +112,7 @@ def apply_ops(project_id: str, data: ScoreOpsRequest, user: ExperimentalUser, re
             f"ETag desfasado (actual={current_etag}); recarga la partitura antes de editar",
         )
 
-    score = json.loads(raw) if raw is not None else None
+    score = json.loads(stored.raw) if stored is not None else None
     result = _engine_call(se.apply, score, data.ops, data.meta)
-    etag = _store(project, result["score"], repos)
+    etag = _store(project, result["score"], repos, stored, f"Score API: {len(data.ops)} operaciones")
     return ScoreOpsResponse(etag=etag, ir=result["ir"], results=result.get("results", []))

@@ -51,6 +51,7 @@ from ..security import create_mcp_token, hash_token
 # Descripción de cada permiso, tal y como la ve el usuario al dar su consentimiento.
 SCOPE_LABELS = {
     "projects:read": "Ver tus proyectos, carpetas y partituras",
+    "projects:write": "Crear, editar, mover y borrar proyectos (con historial para deshacer)",
 }
 
 CODE_TTL = timedelta(minutes=5)

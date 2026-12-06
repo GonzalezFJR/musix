@@ -48,7 +48,8 @@ export type IconName =
   | "circle"
   | "logout"
   | "folderPlus"
-  | "shield";
+  | "shield"
+  | "history";
 
 const P = {
   fill: "none",
@@ -80,6 +81,13 @@ const PATHS: Record<IconName, React.ReactNode> = {
     <g {...P}>
       <path d="M4 9a5 5 0 0 1 5-5h7l-2.2-2.2M20 15a5 5 0 0 1-5 5H8l2.2 2.2" />
       <path d="M16 4l-2.2 2.2L16 8.4M8 20l2.2-2.2L8 15.6" />
+    </g>
+  ),
+  history: (
+    <g {...P}>
+      <path d="M3.5 12a8.5 8.5 0 1 0 2.5-6" />
+      <path d="M3.5 4.5V9H8" />
+      <path d="M12 7.5V12l3 2" />
     </g>
   ),
   undo: (

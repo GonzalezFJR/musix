@@ -83,7 +83,7 @@ export function makeTrack(score, { name = "Track", program = 0, tuning = null, p
   const staff = new M.Staff();
   track.addStaff(staff);
   if (Array.isArray(tuning) && tuning.length) {
-    staff.stringTuning.tunings = tuning.slice();
+    staff.stringTuning.tunings = tuning.map(pitchToMidi); // de la cuerda aguda a la grave
     staff.showTablature = true;
     staff.showStandardNotation = true;
   } else {

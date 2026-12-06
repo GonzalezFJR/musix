@@ -14,6 +14,10 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 
 
+class PreconditionFailed(Exception):
+    """La escritura condicional no se hizo: el objeto ya no es el que se esperaba."""
+
+
 class StorageBackend(ABC):
     @abstractmethod
     def put(self, key: str, data: bytes) -> None:
@@ -35,6 +39,11 @@ class StorageBackend(ABC):
     def exists(self, key: str) -> bool:
         """True si el objeto existe."""
 
+    @abstractmethod
+    def put_if(self, key: str, data: bytes, *, previous: bytes) -> None:
+        """Guarda `data` solo si el objeto sigue siendo exactamente `previous`
+        (comparar y escribir de forma atómica). Si no → `PreconditionFailed`."""
+
 
 def project_prefix(user_id: str, project_id: str) -> str:
     return f"users/{user_id}/projects/{project_id}"
@@ -42,6 +51,10 @@ def project_prefix(user_id: str, project_id: str) -> str:
 
 def score_key(user_id: str, project_id: str) -> str:
     return f"{project_prefix(user_id, project_id)}/score.mu6"
+
+
+def version_key(user_id: str, project_id: str, version_id: str) -> str:
+    return f"{project_prefix(user_id, project_id)}/versions/{version_id}.mu6.gz"
 
 
 def original_key(user_id: str, project_id: str, ext: str) -> str:

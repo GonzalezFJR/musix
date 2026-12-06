@@ -6,8 +6,8 @@ import pytest
 
 from .conftest import accept, invite
 
-SCORE_A = {"name": "A", "tracks": []}
-SCORE_B = {"name": "B", "tracks": []}
+SCORE_A = {"name": "A", "tracks": [], "masterbars": []}
+SCORE_B = {"name": "B", "tracks": [], "masterbars": []}
 
 
 def test_project_crud_and_isolation(client, user_headers, admin_headers):

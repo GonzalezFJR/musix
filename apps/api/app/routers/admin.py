@@ -144,6 +144,9 @@ def admin_delete_user(user_id: str, admin: AdminUser, repos: Repos) -> None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "El superadministrador no se puede borrar")
     if user.role == "admin":
         _require_superadmin_for_admin_role(admin)
+    # El historial de partituras no cuelga del usuario en DynamoDB: se borra aparte.
+    for project in repos.projects.list_for_owner(user.id) + repos.projects.list_trashed(user.id):
+        repos.versions.delete_for_project(project.id)
     repos.users.delete(user)
     get_storage().delete_prefix(f"users/{user.id}")
     audit.record(repos, admin, "user.delete", user.email, f"rol {user.role}, {user.project_count} proyectos")

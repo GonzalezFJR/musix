@@ -108,7 +108,7 @@ def test_metadata_is_discoverable_from_the_mcp_endpoint(client):
     prm = client.get("/.well-known/oauth-protected-resource/mcp").json()
     assert prm["resource"] == RESOURCE
     assert prm["authorization_servers"] == [BASE]  # sin barra final: se compara como texto
-    assert prm["scopes_supported"] == ["projects:read"]
+    assert prm["scopes_supported"] == ["projects:read", "projects:write"]
 
     meta = client.get("/.well-known/oauth-authorization-server").json()
     assert meta["issuer"] == BASE

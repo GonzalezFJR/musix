@@ -5,7 +5,7 @@ import { useAuth } from "../auth/AuthContext";
 import NewProjectModal from "../components/NewProjectModal";
 import Icon from "../components/ui/Icon";
 import Tooltip from "../components/ui/Tooltip";
-import { api, type Folder, type ProjectSummary } from "../lib/api";
+import { api, type Folder, type ProjectSummary, type TrashedProject } from "../lib/api";
 
 const DRAG_KEY = "application/x-musix-project";
 
@@ -18,6 +18,23 @@ export default function DashboardPage() {
   const [currentFolder, setCurrentFolder] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | "root" | null>(null);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  // Papelera: proyectos borrados que aún se pueden recuperar.
+  const [trash, setTrash] = useState<TrashedProject[] | null>(null);
+
+  async function openTrash() {
+    setTrash(await api.listTrash());
+  }
+
+  async function restoreFromTrash(id: string) {
+    await api.restoreProject(id);
+    await Promise.all([openTrash(), refresh()]);
+  }
+
+  async function purgeFromTrash(p: TrashedProject) {
+    if (!confirm(`¿Borrar "${p.title}" para siempre? Esto no se puede deshacer.`)) return;
+    await api.purgeProject(p.id);
+    await openTrash();
+  }
 
   async function refresh() {
     const [f, p] = await Promise.all([api.listFolders(), api.listProjects()]);
@@ -80,7 +97,7 @@ export default function DashboardPage() {
   }
 
   async function removeProject(id: string) {
-    if (!confirm("¿Eliminar este proyecto?")) return;
+    if (!confirm("¿Mover este proyecto a la papelera? Podrás recuperarlo durante 30 días.")) return;
     await api.deleteProject(id);
     refresh();
   }
@@ -119,7 +136,10 @@ export default function DashboardPage() {
                 className={`group flex items-center gap-1 rounded-md px-2 py-1 text-sm transition-colors ${
                   active ? "bg-ink-600 text-white" : "text-slate-300 hover:bg-ink-700"
                 } ${isDrop ? "ring-2 ring-accent" : ""}`}
-                onClick={() => setCurrentFolder(f.id)}
+                onClick={() => {
+                  setTrash(null);
+                  setCurrentFolder(f.id);
+                }}
                 onDragOver={(e) => {
                   allowDrop(e);
                   setDropTarget(f.id);
@@ -239,7 +259,10 @@ export default function DashboardPage() {
             className={`mb-1 cursor-pointer rounded-md px-2 py-1 text-sm transition-colors ${
               currentFolder === null ? "bg-ink-600 text-white" : "text-slate-300 hover:bg-ink-700"
             } ${dropTarget === "root" ? "ring-2 ring-accent" : ""}`}
-            onClick={() => setCurrentFolder(null)}
+            onClick={() => {
+              setTrash(null);
+              setCurrentFolder(null);
+            }}
             onDragOver={(e) => {
               allowDrop(e);
               setDropTarget("root");
@@ -250,6 +273,14 @@ export default function DashboardPage() {
             🏠 Todos los proyectos
           </div>
           <FolderTree parentId={null} depth={0} />
+          <div
+            className={`mt-3 flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-sm transition-colors ${
+              trash ? "bg-ink-600 text-white" : "text-slate-400 hover:bg-ink-700"
+            }`}
+            onClick={() => void openTrash()}
+          >
+            <Icon name="trash" size={15} /> Papelera
+          </div>
         </aside>
 
         {/* Panel central: proyectos de la carpeta actual. */}
@@ -269,7 +300,37 @@ export default function DashboardPage() {
             ))}
           </nav>
 
-          {loading ? (
+          {trash ? (
+            <section>
+              <h2 className="mb-1 text-lg font-semibold text-white">Papelera</h2>
+              <p className="mb-4 text-sm text-slate-400">
+                Los proyectos borrados se guardan aquí 30 días, con su historial; después se eliminan del todo.
+              </p>
+              {trash.length === 0 ? (
+                <p className="text-slate-400">La papelera está vacía.</p>
+              ) : (
+                <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {trash.map((p) => (
+                    <li key={p.id} className="card p-5">
+                      <h3 className="truncate font-semibold text-white">{p.title}</h3>
+                      <p className="truncate text-sm text-slate-400">{p.artist || "—"}</p>
+                      <p className="mt-3 text-xs text-slate-500">
+                        Se borrará el {new Date(p.purge_at).toLocaleDateString("es-ES")}
+                      </p>
+                      <div className="mt-3 flex gap-3 text-xs">
+                        <button className="text-accent hover:underline" onClick={() => void restoreFromTrash(p.id)}>
+                          Recuperar
+                        </button>
+                        <button className="text-slate-500 hover:text-red-400" onClick={() => void purgeFromTrash(p)}>
+                          Borrar para siempre
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          ) : loading ? (
             <p className="text-slate-400">Cargando…</p>
           ) : (
             <>

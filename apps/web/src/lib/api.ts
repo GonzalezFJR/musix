@@ -105,6 +105,27 @@ export interface Project extends ProjectSummary {
 export interface ProjectSaved extends ProjectSummary {
   etag: string | null;
 }
+// Proyecto en la papelera: se purga solo en `purge_at`.
+export interface TrashedProject extends ProjectSummary {
+  deleted_at: string;
+  purge_at: string;
+}
+// Estado ligero de la partitura (para saber si cambió fuera de este editor).
+export interface ScoreState {
+  etag: string | null;
+  updated_at: string;
+  last_source: string | null; // editor | mcp | api | restore | import | previous
+  last_label: string;
+}
+export interface ScoreVersion {
+  id: string;
+  etag: string;
+  size: number;
+  source: string;
+  label: string;
+  created_at: string;
+  current: boolean;
+}
 export interface SfzInstrument {
   id: string;
   name: string;
@@ -413,8 +434,31 @@ export const api = {
       folderId === null ? { move_to_root: true } : { folder_id: folderId },
     );
   },
+  // Manda el proyecto a la papelera (recuperable durante TRASH_DAYS).
   deleteProject(id: string) {
     return request<void>(`/projects/${id}`, { method: "DELETE" });
+  },
+  listTrash() {
+    return request<TrashedProject[]>("/projects/trash");
+  },
+  restoreProject(id: string) {
+    return request<ProjectSummary>(`/projects/${id}/restore`, { method: "POST" });
+  },
+  // Borrado definitivo de un proyecto que ya está en la papelera.
+  purgeProject(id: string) {
+    return request<void>(`/projects/${id}/purge`, { method: "DELETE" });
+  },
+  projectState(id: string) {
+    return request<ScoreState>(`/projects/${id}/state`);
+  },
+  listVersions(id: string) {
+    return request<ScoreVersion[]>(`/projects/${id}/versions`);
+  },
+  restoreVersion(id: string, versionId: string, expectedEtag: string | null) {
+    return request<ProjectSaved>(
+      `/projects/${id}/versions/${versionId}/restore`,
+      jsonBody("POST", { expected_etag: expectedEtag }),
+    );
   },
   async uploadFile(id: string, file: File) {
     const form = new FormData();
@@ -503,8 +547,8 @@ export const api = {
   tokens() {
     return request<ApiToken[]>("/tokens");
   },
-  createToken(name: string, expires_in_days: number | null) {
-    return request<ApiTokenCreated>("/tokens", jsonBody("POST", { name, expires_in_days }));
+  createToken(name: string, expires_in_days: number | null, write = true) {
+    return request<ApiTokenCreated>("/tokens", jsonBody("POST", { name, expires_in_days, write }));
   },
   revokeToken(id: string) {
     return request<void>(`/tokens/${id}`, { method: "DELETE" });

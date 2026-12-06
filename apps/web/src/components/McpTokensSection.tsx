@@ -22,6 +22,7 @@ export default function McpTokensSection() {
   const [tokens, setTokens] = useState<ApiToken[]>([]);
   const [name, setName] = useState("");
   const [days, setDays] = useState<number | null>(90);
+  const [write, setWrite] = useState(true);
   const [created, setCreated] = useState<ApiTokenCreated | null>(null);
   const [copied, setCopied] = useState<"token" | "command" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -41,7 +42,7 @@ export default function McpTokensSection() {
     setBusy(true);
     setCopied(null);
     try {
-      const token = await api.createToken(name.trim(), days);
+      const token = await api.createToken(name.trim(), days, write);
       setCreated(token);
       setName("");
       setTokens((list) => [token, ...list]);
@@ -80,9 +81,9 @@ export default function McpTokensSection() {
         Conexión MCP <span className="ml-1 text-xs font-normal text-slate-400">experimental</span>
       </h2>
       <p className="mb-4 text-sm text-slate-400">
-        Conecta un cliente de IA (Claude Code y otros compatibles con MCP) para que lea tus proyectos y
-        partituras. Crea un token por cliente: de momento solo dan acceso de lectura y puedes revocarlos
-        cuando quieras.
+        Conecta un cliente de IA (Claude Code y otros compatibles con MCP) para que lea y, si lo permites,
+        edite tus proyectos y partituras. Cada cambio que haga queda en el historial de versiones del
+        proyecto y se puede deshacer. Crea un token por cliente; puedes revocarlos cuando quieras.
       </p>
 
       {error && (
@@ -116,6 +117,10 @@ export default function McpTokensSection() {
               </option>
             ))}
           </select>
+        </label>
+        <label className="flex items-center gap-2 pb-2 text-sm text-slate-300">
+          <input type="checkbox" checked={write} onChange={(e) => setWrite(e.target.checked)} />
+          Permitir que edite
         </label>
         <button className="btn-primary" disabled={busy || !name.trim()}>
           {busy ? "Creando…" : "Crear token"}
@@ -162,6 +167,7 @@ export default function McpTokensSection() {
               <tr className="border-b border-ink-700 text-left text-xs uppercase tracking-wide text-slate-500">
                 <th className="px-3 py-2 font-medium">Nombre</th>
                 <th className="px-3 py-2 font-medium">Token</th>
+                <th className="px-3 py-2 font-medium">Permisos</th>
                 <th className="px-3 py-2 font-medium">Creado</th>
                 <th className="px-3 py-2 font-medium">Caduca</th>
                 <th className="px-3 py-2 font-medium">Último uso</th>
@@ -173,6 +179,9 @@ export default function McpTokensSection() {
                 <tr key={t.id} className="border-b border-ink-800 last:border-0">
                   <td className="px-3 py-2 text-slate-200">{t.name}</td>
                   <td className="px-3 py-2 font-mono text-xs text-slate-400">{t.prefix}…</td>
+                  <td className="whitespace-nowrap px-3 py-2 text-slate-400">
+                    {t.scopes.includes("projects:write") ? "Leer y editar" : "Solo leer"}
+                  </td>
                   <td className="whitespace-nowrap px-3 py-2 tabular-nums text-slate-400">{fmtDate(t.created_at)}</td>
                   <td className="whitespace-nowrap px-3 py-2 tabular-nums text-slate-400">
                     {t.expires_at ? fmtDate(t.expires_at) : "Nunca"}

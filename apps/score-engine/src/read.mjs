@@ -134,7 +134,7 @@ function contextAt(score, track, from) {
 // Recorta el JSON de AlphaTab a una pista y un rango, y lo exporta a alphaTex.
 // Las referencias a notas de fuera del rango (ligaduras, slides, hammer-on) se
 // eliminan: AlphaTab no puede enlazarlas y `finish` fallaría.
-function sliceToTex(obj, t, from, to) {
+export function sliceToTex(obj, t, from, to) {
   const o = { ...obj };
   o.masterbars = obj.masterbars.slice(from, to + 1).map(({ displayscale, displaywidth, ...mb }) => mb);
   // Fuera lo que solo es maquetación o cabecera: ruido para quien lee compases.
@@ -187,9 +187,15 @@ function relabel(raw, from) {
   return out.join("\n");
 }
 
-function sliceToIr(track, t, from, to) {
+function sliceToIr(track, t, from, to, stringsFromTop) {
   const staff = track.staves[0];
   const bars = staff.bars.slice(from, to + 1).map((bar, i) => barToIr(bar, from + i));
+  const count = staff.stringTuning?.tunings?.length ?? 0;
+  if (stringsFromTop && count) {
+    for (const bar of bars) for (const voice of bar.voices) for (const beat of voice) for (const n of beat.notes) {
+      if (n.string != null) n.string = count - n.string + 1;
+    }
+  }
   return { text: JSON.stringify({ track: t, bars }), tiedIn: 0 };
 }
 
@@ -199,7 +205,7 @@ function asIndex(value, name) {
   return n;
 }
 
-export function readBars(score, { track = 0, from = 0, to = null, format = "alphatex", maxChars = DEFAULT_MAX_CHARS } = {}) {
+export function readBars(score, { track = 0, from = 0, to = null, format = "alphatex", maxChars = DEFAULT_MAX_CHARS, stringsFromTop = false } = {}) {
   const t = asIndex(track, "track");
   const tr = score.tracks[t];
   if (!tr) throw new Error(`No existe la pista ${t} (hay ${score.tracks.length})`);
@@ -212,7 +218,7 @@ export function readBars(score, { track = 0, from = 0, to = null, format = "alph
   const limit = Math.max(500, Number(maxChars) || DEFAULT_MAX_CHARS);
 
   const obj = format === "alphatex" ? toJsonObject(score) : null;
-  const render = (end) => (format === "alphatex" ? sliceToTex(obj, t, start, end) : sliceToIr(tr, t, start, end));
+  const render = (end) => (format === "alphatex" ? sliceToTex(obj, t, start, end) : sliceToIr(tr, t, start, end, stringsFromTop));
 
   // Si el rango no cabe, se acorta hasta que quepa (siempre al menos un compás).
   let end = wanted;

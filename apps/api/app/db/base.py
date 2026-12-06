@@ -25,6 +25,7 @@ from ..models import (
     OAuthRefreshToken,
     PasswordResetToken,
     Project,
+    ScoreVersion,
     User,
 )
 
@@ -49,14 +50,28 @@ class FolderRepository(Protocol):
 
 
 class ProjectRepository(Protocol):
+    # Los proyectos en la papelera (`deleted_at`) no aparecen salvo que se pidan.
     def list_for_owner(self, owner_id: str) -> list[Project]: ...
-    def get_owned(self, project_id: str, owner_id: str) -> Optional[Project]: ...
+    def list_trashed(self, owner_id: str) -> list[Project]: ...
+    def get_owned(
+        self, project_id: str, owner_id: str, *, include_deleted: bool = False
+    ) -> Optional[Project]: ...
     def create(self, project: Project) -> Project: ...
     def update(self, project: Project) -> Project: ...
     def delete(self, project: Project) -> None: ...
     def reassign_folder(
         self, from_folder_id: str, to_folder_id: Optional[str], owner_id: str
     ) -> None: ...
+
+
+class VersionRepository(Protocol):
+    """Metadatos de las versiones de partitura (el contenido va al almacenamiento)."""
+
+    def put(self, version: ScoreVersion) -> None: ...  # crea o reemplaza
+    def list_for_project(self, project_id: str) -> list[ScoreVersion]: ...  # recientes primero
+    def get(self, project_id: str, version_id: str) -> Optional[ScoreVersion]: ...
+    def delete(self, version: ScoreVersion) -> None: ...
+    def delete_for_project(self, project_id: str) -> None: ...
 
 
 class EventRepository(Protocol):
@@ -152,6 +167,7 @@ class Repositories(Protocol):
     users: UserRepository
     folders: FolderRepository
     projects: ProjectRepository
+    versions: VersionRepository
     events: EventRepository
     reset_tokens: ResetTokenRepository
     invitations: InvitationRepository

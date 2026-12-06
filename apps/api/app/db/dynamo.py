@@ -55,6 +55,7 @@ from ..models import (
     OAuthRefreshToken,
     PasswordResetToken,
     Project,
+    ScoreVersion,
     User,
     normalize_role,
 )
@@ -321,6 +322,8 @@ def _project_item(p: Project) -> dict:
     }
     if p.original_filename:
         item["original_filename"] = p.original_filename
+    if p.deleted_at:
+        item["deleted_at"] = _iso(p.deleted_at)
     if p.folder_id:
         item["folder_id"] = p.folder_id
         # GSI3 sparse: solo proyectos con carpeta participan.
@@ -341,6 +344,7 @@ def _project_from_item(it: dict) -> Project:
         original_filename=it.get("original_filename"),
         created_at=_dt(it.get("created_at")),
         updated_at=_dt(it.get("updated_at")),
+        deleted_at=_dt(it["deleted_at"]) if it.get("deleted_at") else None,
     )
 
 
@@ -348,7 +352,7 @@ class _DynamoProjectRepository:
     def __init__(self, table):
         self._t = table
 
-    def list_for_owner(self, owner_id: str) -> list[Project]:
+    def _all(self, owner_id: str) -> list[Project]:
         items = _query_all(
             self._t,
             KeyConditionExpression=Key("pk").eq(f"USER#{owner_id}") & Key("sk").begins_with("PROJECT#"),
@@ -357,10 +361,21 @@ class _DynamoProjectRepository:
         projects.sort(key=lambda p: _iso(p.updated_at) or "", reverse=True)
         return projects
 
-    def get_owned(self, project_id: str, owner_id: str) -> Optional[Project]:
+    def list_for_owner(self, owner_id: str) -> list[Project]:
+        return [p for p in self._all(owner_id) if p.deleted_at is None]
+
+    def list_trashed(self, owner_id: str) -> list[Project]:
+        return [p for p in self._all(owner_id) if p.deleted_at is not None]
+
+    def get_owned(
+        self, project_id: str, owner_id: str, *, include_deleted: bool = False
+    ) -> Optional[Project]:
         resp = self._t.get_item(Key={"pk": f"USER#{owner_id}", "sk": f"PROJECT#{project_id}"})
         item = resp.get("Item")
-        return _project_from_item(item) if item else None
+        project = _project_from_item(item) if item else None
+        if project is not None and project.deleted_at is not None and not include_deleted:
+            return None
+        return project
 
     def create(self, project: Project) -> Project:
         self._t.put_item(Item=_project_item(project))
@@ -397,6 +412,53 @@ class _DynamoProjectRepository:
             project = _project_from_item(it)
             project.folder_id = to_folder_id
             self._t.put_item(Item=_project_item(project))
+
+
+# ── Versiones de partitura ───────────────────────────────────────
+#   pk = PVER#{project_id}   sk = VER#{created_at ISO}#{id}   data = JSON del modelo
+# La sk empieza por la fecha: el orden de la consulta es el cronológico.
+class _DynamoVersionRepository:
+    def __init__(self, table):
+        self._t = table
+
+    @staticmethod
+    def _sk(v: ScoreVersion) -> str:
+        return f"VER#{_iso(v.created_at)}#{v.id}"
+
+    def put(self, version: ScoreVersion) -> None:
+        self._t.put_item(
+            Item={
+                "pk": f"PVER#{version.project_id}",
+                "sk": self._sk(version),
+                "type": "score_version",
+                "id": version.id,
+                "data": version.model_dump_json(),
+            }
+        )
+
+    def list_for_project(self, project_id: str) -> list[ScoreVersion]:
+        items = _query_all(
+            self._t,
+            KeyConditionExpression=Key("pk").eq(f"PVER#{project_id}") & Key("sk").begins_with("VER#"),
+            ScanIndexForward=False,
+        )
+        return [ScoreVersion.model_validate_json(it["data"]) for it in items]
+
+    def get(self, project_id: str, version_id: str) -> Optional[ScoreVersion]:
+        return next((v for v in self.list_for_project(project_id) if v.id == version_id), None)
+
+    def delete(self, version: ScoreVersion) -> None:
+        self._t.delete_item(Key={"pk": f"PVER#{version.project_id}", "sk": self._sk(version)})
+
+    def delete_for_project(self, project_id: str) -> None:
+        items = _query_all(
+            self._t,
+            KeyConditionExpression=Key("pk").eq(f"PVER#{project_id}"),
+            ProjectionExpression="pk, sk",
+        )
+        with self._t.batch_writer() as batch:
+            for it in items:
+                batch.delete_item(Key={"pk": it["pk"], "sk": it["sk"]})
 
 
 # ── Eventos de login ─────────────────────────────────────────────
@@ -1050,6 +1112,7 @@ class DynamoRepositories:
         self.users = _DynamoUserRepository(table)
         self.folders = _DynamoFolderRepository(table)
         self.projects = _DynamoProjectRepository(table)
+        self.versions = _DynamoVersionRepository(table)
         self.events = _DynamoEventRepository(table)
         self.reset_tokens = _DynamoResetTokenRepository(table)
         self.invitations = _DynamoInvitationRepository(table)

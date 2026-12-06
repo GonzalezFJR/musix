@@ -17,6 +17,7 @@ from app.models import (
     OAuthGrant,
     OAuthRefreshToken,
     Project,
+    ScoreVersion,
     User,
     utcnow,
 )
@@ -254,3 +255,58 @@ def test_dynamo_listings_follow_pagination(dynamo, monkeypatch):
     monkeypatch.setattr(table, "query", lambda **kw: real_query(**{**kw, "Limit": 2}))
     assert len(dynamo.projects.list_for_owner(owner)) == 7
     assert len(dynamo.folders.list_for_owner(owner)) == 7
+
+
+def _trash_and_versions(repos, owner: str) -> None:
+    keep = repos.projects.create(Project(owner_id=owner, title="Vivo"))
+    gone = repos.projects.create(Project(owner_id=owner, title="Borrado"))
+    gone.deleted_at = utcnow()
+    repos.projects.update(gone)
+    assert [p.id for p in repos.projects.list_for_owner(owner)] == [keep.id]
+    assert [p.id for p in repos.projects.list_trashed(owner)] == [gone.id]
+    assert repos.projects.get_owned(gone.id, owner) is None
+    assert repos.projects.get_owned(gone.id, owner, include_deleted=True).deleted_at is not None
+
+    now = utcnow()
+    older = ScoreVersion(project_id=keep.id, owner_id=owner, etag="a", source="editor",
+                         created_at=now - timedelta(minutes=5))
+    newer = ScoreVersion(project_id=keep.id, owner_id=owner, etag="b", source="mcp", label="x", created_at=now)
+    repos.versions.put(newer)
+    repos.versions.put(older)
+    assert [v.etag for v in repos.versions.list_for_project(keep.id)] == ["b", "a"]
+    assert repos.versions.get(keep.id, older.id).source == "editor"
+    # Reemplazar con otra fecha (fusión de guardados del editor) no deja duplicados.
+    repos.versions.delete(older)
+    older.created_at = now + timedelta(minutes=1)
+    repos.versions.put(older)
+    assert [v.etag for v in repos.versions.list_for_project(keep.id)] == ["a", "b"]
+    repos.versions.delete_for_project(keep.id)
+    assert repos.versions.list_for_project(keep.id) == []
+
+
+def test_sqlite_trash_and_versions(tmp_path):
+    _trash_and_versions(SqliteRepositories(tmp_path / "t.db"), "owner-1")
+
+
+def test_dynamo_trash_and_versions(dynamo):
+    _trash_and_versions(dynamo, "owner-1")
+
+
+def test_sqlite_adds_trash_column_to_old_databases(tmp_path):
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE projects (
+            id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, folder_id TEXT,
+            title TEXT NOT NULL DEFAULT '', artist TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '', has_score INTEGER NOT NULL DEFAULT 0,
+            original_filename TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        INSERT INTO projects (id, owner_id, title, created_at, updated_at)
+            VALUES ('p1', 'o1', 'Antiguo', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00');
+        """
+    )
+    conn.commit()
+    conn.close()
+    repos = SqliteRepositories(path)
+    assert [p.title for p in repos.projects.list_for_owner("o1")] == ["Antiguo"]

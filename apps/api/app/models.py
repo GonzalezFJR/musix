@@ -97,7 +97,8 @@ class Invitation(BaseModel):
 
 # Permisos que puede llevar un token personal (y, en el futuro, uno de OAuth).
 SCOPE_PROJECTS_READ = "projects:read"
-TOKEN_SCOPES = (SCOPE_PROJECTS_READ,)
+SCOPE_PROJECTS_WRITE = "projects:write"
+TOKEN_SCOPES = (SCOPE_PROJECTS_READ, SCOPE_PROJECTS_WRITE)
 
 
 class ApiToken(BaseModel):
@@ -231,6 +232,27 @@ class Project(BaseModel):
     original_filename: Optional[str] = None
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
+    # Papelera: borrado lógico. Se purga (ficheros incluidos) pasados TRASH_DAYS.
+    deleted_at: Optional[datetime] = None
+
+
+class ScoreVersion(BaseModel):
+    """Una versión guardada de la partitura de un proyecto (estado tras una escritura).
+
+    El contenido vive comprimido en el almacenamiento (`versions/{id}.mu6.gz`); aquí
+    solo los metadatos. La más reciente es el estado actual. Restaurar una versión
+    crea otra nueva, así que también se puede deshacer.
+    """
+
+    id: str = Field(default_factory=new_id)
+    project_id: str
+    owner_id: str
+    etag: str
+    size: int = 0  # bytes del `.mu6` sin comprimir
+    # Quién escribió: editor | mcp | api | restore | import | previous
+    source: str
+    label: str = ""  # p. ej. "write_bars pista 0, compases 0–15 · Claude"
+    created_at: datetime = Field(default_factory=utcnow)
 
 
 class LoginEvent(BaseModel):

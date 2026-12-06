@@ -36,6 +36,7 @@ from ..models import (
     OAuthRefreshToken,
     PasswordResetToken,
     Project,
+    ScoreVersion,
     User,
     normalize_role,
     utcnow,
@@ -78,9 +79,17 @@ CREATE TABLE IF NOT EXISTS projects (
     has_score         INTEGER NOT NULL DEFAULT 0,
     original_filename TEXT,
     created_at        TEXT NOT NULL,
-    updated_at        TEXT NOT NULL
+    updated_at        TEXT NOT NULL,
+    deleted_at        TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner_id);
+CREATE TABLE IF NOT EXISTS score_versions (
+    id          TEXT PRIMARY KEY,
+    project_id  TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    data        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_score_versions ON score_versions(project_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_projects_folder ON projects(owner_id, folder_id);
 CREATE TABLE IF NOT EXISTS login_events (
     id         TEXT PRIMARY KEY,
@@ -329,6 +338,10 @@ class _UserRepository:
 
     def delete(self, user: User) -> None:
         with self._db.lock, self._db.conn:
+            self._db.conn.execute(
+                "DELETE FROM score_versions WHERE project_id IN (SELECT id FROM projects WHERE owner_id = ?)",
+                (user.id,),
+            )
             self._db.conn.execute("DELETE FROM projects WHERE owner_id = ?", (user.id,))
             self._db.conn.execute("DELETE FROM folders WHERE owner_id = ?", (user.id,))
             self._db.conn.execute("DELETE FROM login_events WHERE user_id = ?", (user.id,))
@@ -429,6 +442,7 @@ class _ProjectRepository:
             original_filename=r["original_filename"],
             created_at=_dt(r["created_at"]),
             updated_at=_dt(r["updated_at"]),
+            deleted_at=_dt(r["deleted_at"]) if r["deleted_at"] else None,
         )
 
     @staticmethod
@@ -438,21 +452,33 @@ class _ProjectRepository:
             1 if p.has_score else 0, p.original_filename, _iso(p.created_at), _iso(p.updated_at),
         )
 
-    def list_for_owner(self, owner_id: str) -> list[Project]:
+    def _list(self, owner_id: str, trashed: bool) -> list[Project]:
+        cond = "deleted_at IS NOT NULL" if trashed else "deleted_at IS NULL"
         with self._db.lock:
             rows = self._db.conn.execute(
-                "SELECT * FROM projects WHERE owner_id = ? ORDER BY updated_at DESC",
+                f"SELECT * FROM projects WHERE owner_id = ? AND {cond} ORDER BY updated_at DESC",
                 (owner_id,),
             ).fetchall()
         return [self._from_row(r) for r in rows]
 
-    def get_owned(self, project_id: str, owner_id: str) -> Optional[Project]:
+    def list_for_owner(self, owner_id: str) -> list[Project]:
+        return self._list(owner_id, trashed=False)
+
+    def list_trashed(self, owner_id: str) -> list[Project]:
+        return self._list(owner_id, trashed=True)
+
+    def get_owned(
+        self, project_id: str, owner_id: str, *, include_deleted: bool = False
+    ) -> Optional[Project]:
         with self._db.lock:
             row = self._db.conn.execute(
                 "SELECT * FROM projects WHERE id = ? AND owner_id = ?",
                 (project_id, owner_id),
             ).fetchone()
-        return self._from_row(row) if row else None
+        project = self._from_row(row) if row else None
+        if project is not None and project.deleted_at is not None and not include_deleted:
+            return None
+        return project
 
     def create(self, project: Project) -> Project:
         with self._db.lock, self._db.conn:
@@ -473,12 +499,15 @@ class _ProjectRepository:
         with self._db.lock, self._db.conn:
             self._db.conn.execute(
                 """UPDATE projects SET folder_id = ?, title = ?, artist = ?,
-                    description = ?, has_score = ?, original_filename = ?, updated_at = ?
+                    description = ?, has_score = ?, original_filename = ?, updated_at = ?,
+                    deleted_at = ?
                    WHERE id = ? AND owner_id = ?""",
                 (
                     project.folder_id, project.title, project.artist, project.description,
                     1 if project.has_score else 0, project.original_filename,
-                    _iso(project.updated_at), project.id, project.owner_id,
+                    _iso(project.updated_at),
+                    _iso(project.deleted_at) if project.deleted_at else None,
+                    project.id, project.owner_id,
                 ),
             )
         return project
@@ -503,6 +532,42 @@ class _ProjectRepository:
                 "UPDATE projects SET folder_id = ? WHERE owner_id = ? AND folder_id = ?",
                 (to_folder_id, owner_id, from_folder_id),
             )
+
+
+class _VersionRepository:
+    def __init__(self, db: "_Db"):
+        self._db = db
+
+    def put(self, version: ScoreVersion) -> None:
+        with self._db.lock, self._db.conn:
+            self._db.conn.execute(
+                "INSERT OR REPLACE INTO score_versions (id, project_id, created_at, data) VALUES (?, ?, ?, ?)",
+                (version.id, version.project_id, _iso(version.created_at), version.model_dump_json()),
+            )
+
+    def list_for_project(self, project_id: str) -> list[ScoreVersion]:
+        with self._db.lock:
+            rows = self._db.conn.execute(
+                "SELECT data FROM score_versions WHERE project_id = ? ORDER BY created_at DESC, id DESC",
+                (project_id,),
+            ).fetchall()
+        return [ScoreVersion.model_validate_json(r["data"]) for r in rows]
+
+    def get(self, project_id: str, version_id: str) -> Optional[ScoreVersion]:
+        with self._db.lock:
+            row = self._db.conn.execute(
+                "SELECT data FROM score_versions WHERE project_id = ? AND id = ?",
+                (project_id, version_id),
+            ).fetchone()
+        return ScoreVersion.model_validate_json(row["data"]) if row else None
+
+    def delete(self, version: ScoreVersion) -> None:
+        with self._db.lock, self._db.conn:
+            self._db.conn.execute("DELETE FROM score_versions WHERE id = ?", (version.id,))
+
+    def delete_for_project(self, project_id: str) -> None:
+        with self._db.lock, self._db.conn:
+            self._db.conn.execute("DELETE FROM score_versions WHERE project_id = ?", (project_id,))
 
 
 class _EventRepository:
@@ -1002,6 +1067,9 @@ class _Db:
 
     def _migrate(self) -> None:
         """Ajusta BDs creadas con esquemas anteriores."""
+        project_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(projects)")}
+        if "deleted_at" not in project_cols:
+            self.conn.execute("ALTER TABLE projects ADD COLUMN deleted_at TEXT")
         user_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(users)")}
         if "session_version" not in user_cols:
             self.conn.execute("ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0")
@@ -1045,6 +1113,7 @@ class SqliteRepositories:
         self.users = _UserRepository(db)
         self.folders = _FolderRepository(db)
         self.projects = _ProjectRepository(db)
+        self.versions = _VersionRepository(db)
         self.events = _EventRepository(db)
         self.reset_tokens = _ResetTokenRepository(db)
         self.invitations = _InvitationRepository(db)

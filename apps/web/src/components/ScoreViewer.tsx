@@ -194,6 +194,8 @@ interface Props {
   projectDescription?: string;
   onUpdateMeta?: (data: { title?: string; description?: string }) => Promise<void> | void;
   onScoreLoadedChange?: (loaded: boolean) => void;
+  // Avisa de si hay cambios sin guardar (la página decide si puede recargar).
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 // Paleta por defecto para el cronograma de pistas (se asigna por índice de pista).
@@ -251,6 +253,7 @@ export default function ScoreViewer({
   projectDescription,
   onUpdateMeta,
   onScoreLoadedChange,
+  onDirtyChange,
 }: Props) {
   const { theme } = useTheme();
   const { user } = useAuth();
@@ -337,6 +340,10 @@ export default function ScoreViewer({
   const [transposeSemis, setTransposeSemis] = useState(0);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dirty]);
   const [savedAt, setSavedAt] = useState<string | null>(null);
 
   // Edición

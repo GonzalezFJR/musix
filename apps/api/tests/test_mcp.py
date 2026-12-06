@@ -141,10 +141,15 @@ def test_initialize_and_tool_catalogue(client, admin_headers):
     assert info["serverInfo"]["name"] == "Musix" and "read_bars" in info["instructions"]
 
     tools = {t["name"]: t for t in rpc(client, secret, "tools/list").json()["result"]["tools"]}
-    assert set(tools) == {"list_projects", "get_project", "list_folders", "get_score_overview", "read_bars"}
-    for tool in tools.values():
+    read_only = {"list_projects", "get_project", "list_folders", "get_score_overview", "read_bars", "list_versions"}
+    writes = {"create_project", "update_project", "move_project", "create_folder", "delete_project",
+              "write_bars", "apply_score_ops", "restore_version"}
+    assert set(tools) == read_only | writes
+    for name, tool in tools.items():
         assert tool["title"] and tool["description"]
-        assert tool["annotations"]["readOnlyHint"] is True
+        assert tool["annotations"]["readOnlyHint"] is (name in read_only)
+    # Solo borrar es destructivo: lo demás se deshace con el historial.
+    assert [n for n, t in tools.items() if t["annotations"]["destructiveHint"]] == ["delete_project"]
     assert tools["read_bars"]["inputSchema"]["required"] == ["project_id", "track"]
 
 

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Optional
 
-from .base import StorageBackend
+from .base import PreconditionFailed, StorageBackend
 
 
 class S3Storage(StorageBackend):
@@ -49,6 +50,39 @@ class S3Storage(StorageBackend):
                 raise FileNotFoundError(key) from exc
             raise
         return resp["Body"].read()
+
+    def put_if(self, key: str, data: bytes, *, previous: bytes) -> None:
+        """Escritura condicional de S3 (`If-Match`): atómica en el propio S3.
+
+        El ETag de un objeto subido de una vez (sin KMS) es el MD5 del contenido, así
+        que se puede calcular de `previous` sin otra petición. Si el bucket usara otro
+        esquema de ETag, S3 respondería 412 aunque el contenido coincida: entonces se
+        relee el objeto y, si es el esperado, se reintenta con su ETag real.
+        """
+        from botocore.exceptions import ClientError
+
+        etag = f'"{hashlib.md5(previous).hexdigest()}"'  # noqa: S324 — es el ETag de S3, no seguridad
+        for attempt in range(2):
+            try:
+                self._client.put_object(Bucket=self.bucket, Key=self._full(key), Body=data, IfMatch=etag)
+                return
+            except ClientError as exc:
+                code = exc.response.get("Error", {}).get("Code")
+                status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                if code in ("NoSuchKey", "404") or status == 404:
+                    raise PreconditionFailed(key) from exc
+                # 412: no coincide; 409: otra escritura condicional en curso.
+                if code not in ("PreconditionFailed", "ConditionalRequestConflict") and status not in (409, 412):
+                    raise
+                if attempt:
+                    raise PreconditionFailed(key) from exc
+                try:
+                    current = self._client.get_object(Bucket=self.bucket, Key=self._full(key))
+                except ClientError as exc2:
+                    raise PreconditionFailed(key) from exc2
+                if current["Body"].read() != previous:
+                    raise PreconditionFailed(key) from exc
+                etag = current["ETag"]
 
     def delete(self, key: str) -> None:
         self._client.delete_object(Bucket=self.bucket, Key=self._full(key))

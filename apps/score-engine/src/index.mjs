@@ -9,14 +9,34 @@
 //   to-ir     stdin {score}                 → {ok, ir}
 //   apply     stdin {score?, ops:[...]}     → {ok, score, ir, results} | {ok:false, error}
 //   overview  stdin {score}                 → {ok, overview}   (resumen, sin compases)
-//   read      stdin {score, track, from, to?, format?, maxChars?} → {ok, ...rango}
+//   read      stdin {score, track, from, to?, format?, maxChars?, stringsFromTop?} → {ok, ...rango}
+//   write     stdin {score, track, from, to?, alphatex} → {ok, score, summary}
+//
+// `apply` acepta además `view: "summary"` (no devuelve la IR entera, sino qué tocó
+// y un extracto en alphaTex de lo afectado, hasta `previewChars`) y `stringsFromTop`
+// (cuerdas numeradas desde la aguda, como en alphaTex).
 //
 // `score` es el JSON de AlphaTab (objeto). Si `apply` no recibe score, parte de una
 // partitura nueva mínima. Salida siempre con exit code 0; el campo `ok` indica éxito.
 import { finish, toJsonObject, fromJsonObject, newScore, settings } from "./build.mjs";
 import { scoreToIr } from "./ir.mjs";
-import { applyOps, OP_NAMES } from "./ops.mjs";
+import { affectedBy, applyOps, OP_NAMES } from "./ops.mjs";
 import { overview, readBars } from "./read.mjs";
+import { writeBars } from "./write.mjs";
+
+// Extracto en alphaTex de lo que tocó un lote, repartiendo un tope de caracteres.
+function previewOf(score, affected, budget) {
+  const out = [];
+  let left = budget;
+  for (const r of affected.ranges) {
+    if (r.track === undefined || left < 400) continue;
+    if (r.track >= score.tracks.length || r.from >= score.masterBars.length) continue;
+    const res = readBars(score, { track: r.track, from: r.from, to: r.to, maxChars: left });
+    left -= res.content.length;
+    out.push({ track: r.track, from: res.from, to: res.to, content: res.content, ...(res.truncated ? { truncated: true } : {}) });
+  }
+  return out;
+}
 
 async function readStdin() {
   const chunks = [];
@@ -61,9 +81,24 @@ async function main() {
 
     case "apply": {
       const score = input.score ? fromJsonObject(input.score) : newScore(input.meta || {});
-      const results = applyOps(score, input.ops || []);
+      const ops = input.ops || [];
+      const results = applyOps(score, ops, { stringsFromTop: input.stringsFromTop });
       finish(score); // valida el resultado
+      if (input.view === "summary") {
+        const affected = affectedBy(ops, results);
+        const preview = affected.structure ? [] : previewOf(score, affected, Number(input.previewChars) || 6000);
+        return out({
+          ok: true, results, score: toJsonObject(score),
+          summary: { bars: score.masterBars.length, tracks: score.tracks.length, ...affected, preview },
+        });
+      }
       return out({ ok: true, results, score: toJsonObject(score), ir: scoreToIr(score) });
+    }
+
+    case "write": {
+      const { score: _score, ...opts } = input;
+      const res = writeBars(loadScore(input), opts);
+      return out({ ok: true, score: toJsonObject(res.score), summary: res.summary });
     }
 
     case "overview":

@@ -12,7 +12,7 @@ import logging
 import time
 from pathlib import Path
 
-from .base import StorageBackend
+from .base import PreconditionFailed, StorageBackend
 from .local import LocalStorage
 
 logger = logging.getLogger(__name__)
@@ -35,6 +35,19 @@ class CachingStorage(StorageBackend):
 
     def put(self, key: str, data: bytes) -> None:
         self.canonical.put(key, data)  # canónico primero
+        try:
+            self.cache.put(key, data)
+        except Exception:  # noqa: BLE001 — la caché es best-effort
+            logger.warning("No se pudo escribir en caché local: %s", key)
+
+    def put_if(self, key: str, data: bytes, *, previous: bytes) -> None:
+        # La condición la decide el canónico. Si falla, la copia local puede estar
+        # desfasada: se descarta para que la próxima lectura traiga la buena.
+        try:
+            self.canonical.put_if(key, data, previous=previous)
+        except PreconditionFailed:
+            self.cache.delete(key)
+            raise
         try:
             self.cache.put(key, data)
         except Exception:  # noqa: BLE001 — la caché es best-effort

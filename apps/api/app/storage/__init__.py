@@ -10,6 +10,7 @@ from functools import lru_cache
 
 from ..config import get_settings
 from .base import (
+    PreconditionFailed,
     StorageBackend,
     audio_input_key,
     audio_output_key,
@@ -17,10 +18,13 @@ from .base import (
     original_key,
     project_prefix,
     score_key,
+    version_key,
 )
 
 __all__ = [
+    "PreconditionFailed",
     "StorageBackend",
+    "version_key",
     "get_storage",
     "project_prefix",
     "score_key",

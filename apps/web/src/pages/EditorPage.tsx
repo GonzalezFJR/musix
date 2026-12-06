@@ -1,11 +1,21 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import ScoreViewer from "../components/ScoreViewer";
+import VersionHistoryModal from "../components/VersionHistoryModal";
 import Icon from "../components/ui/Icon";
 import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
-import { api, ApiError, type Project } from "../lib/api";
+import { api, ApiError, type Project, type ScoreState } from "../lib/api";
+
+// Cada cuánto se comprueba (con la pestaña visible) si la partitura cambió fuera.
+const REMOTE_CHECK_MS = 60_000;
+
+function remoteWho(state: ScoreState) {
+  if (state.last_source === "mcp") return "un asistente conectado";
+  if (state.last_source === "api") return "la Score API";
+  return "otra pestaña o dispositivo";
+}
 
 export default function EditorPage() {
   const { id } = useParams();
@@ -21,6 +31,11 @@ export default function EditorPage() {
   // ETag de la partitura tal como está en el servidor según este editor. Se envía
   // al guardar para no pisar cambios hechos desde otra pestaña o por la API.
   const etagRef = useRef<string | null>(null);
+  // Cambios sin guardar en el visor, y versión del servidor distinta de la cargada.
+  const [dirty, setDirty] = useState(false);
+  const [remote, setRemote] = useState<ScoreState | null>(null);
+  const ignoredEtagRef = useRef<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   async function load() {
     const p = await api.getProject(projectId);
@@ -43,6 +58,38 @@ export default function EditorPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
+  // ¿Alguien (otra pestaña, un asistente vía MCP…) cambió la partitura? Se mira al
+  // volver a la pestaña y cada minuto mientras está visible. Solo se avisa: recargar
+  // lo decide el usuario (podría tener cambios sin guardar).
+  const checkRemote = useCallback(async () => {
+    if (document.visibilityState !== "visible" || !projectId) return;
+    try {
+      const state = await api.projectState(projectId);
+      const changed = state.etag !== null && state.etag !== etagRef.current;
+      setRemote(changed && state.etag !== ignoredEtagRef.current ? state : null);
+    } catch {
+      /* sin red: se reintentará */
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    const onFocus = () => void checkRemote();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    const timer = window.setInterval(onFocus, REMOTE_CHECK_MS);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+      window.clearInterval(timer);
+    };
+  }, [checkRemote]);
+
+  async function reloadFromServer() {
+    setRemote(null);
+    setError(null);
+    await load();
+  }
+
   async function handleSave(json: Record<string, unknown>) {
     setError(null);
     let saved;
@@ -55,17 +102,20 @@ export default function EditorPage() {
       }
       // La partitura cambió en el servidor desde que se abrió aquí.
       const overwrite = window.confirm(
-        "Esta partitura se ha modificado en otro sitio (otra pestaña o la API) desde que la abriste.\n\n" +
-          "Aceptar: guardar tu versión y descartar esos cambios.\n" +
-          "Cancelar: no guardar (recarga la página para ver la versión del servidor).",
+        "Esta partitura se ha modificado en otro sitio (otra pestaña, un asistente conectado o la API) " +
+          "desde que la abriste.\n\n" +
+          "Aceptar: guardar tu versión. Lo de la otra queda en el historial de versiones.\n" +
+          "Cancelar: no guardar todavía.",
       );
       if (!overwrite) {
         setError("No se ha guardado: hay una versión más reciente en el servidor.");
+        void checkRemote();
         throw err;
       }
       saved = await api.updateProject(projectId, { score: json });
     }
     etagRef.current = saved.etag;
+    setRemote(null);
     setProject((p) => (p ? { ...p, ...saved } : p));
   }
 
@@ -90,11 +140,60 @@ export default function EditorPage() {
         </Tooltip>
         <h1 className="truncate font-semibold text-white">{project?.title ?? "…"}</h1>
         <div className="ml-auto flex items-center gap-3">
+          <Tooltip label="Historial de versiones" side="bottom">
+            <button
+              onClick={() => setHistoryOpen(true)}
+              aria-label="Historial de versiones"
+              disabled={!project?.has_score}
+              className="flex h-8 w-8 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-ink-700 hover:text-slate-200 disabled:opacity-40"
+            >
+              <Icon name="history" size={18} />
+            </button>
+          </Tooltip>
           <Toggle checked={editMode} onChange={setEditMode} label="Modo edición" disabled={!hasContent} />
         </div>
       </header>
 
+      {remote && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-amber-700/40 bg-amber-900/30 px-5 py-2 text-sm text-amber-200"
+        >
+          <span>
+            Esta partitura se ha cambiado fuera de este editor, desde {remoteWho(remote)}
+            {remote.last_label ? ` (${remote.last_label})` : ""}.
+            {dirty && " Tienes cambios sin guardar: si recargas, se perderán (la versión anterior queda en el historial)."}
+          </span>
+          <span className="ml-auto flex gap-2">
+            <button
+              className="rounded-md bg-amber-500/90 px-3 py-1 font-medium text-ink-900 hover:bg-amber-400"
+              onClick={() => void reloadFromServer()}
+            >
+              Recargar
+            </button>
+            <button
+              className="rounded-md px-3 py-1 text-amber-200 hover:bg-amber-900/50"
+              onClick={() => {
+                ignoredEtagRef.current = remote.etag;
+                setRemote(null);
+              }}
+            >
+              Ignorar
+            </button>
+          </span>
+        </div>
+      )}
+
       {error && <div className="bg-red-900/40 px-5 py-2 text-sm text-red-300">{error}</div>}
+
+      <VersionHistoryModal
+        open={historyOpen}
+        projectId={projectId}
+        currentEtag={etagRef.current}
+        dirty={dirty}
+        onClose={() => setHistoryOpen(false)}
+        onRestored={() => void reloadFromServer()}
+      />
 
       <div className="min-h-0 flex-1">
         <ScoreViewer
@@ -109,6 +208,7 @@ export default function EditorPage() {
           projectDescription={project?.description ?? ""}
           onUpdateMeta={handleUpdateMeta}
           onScoreLoadedChange={setViewerHasScore}
+          onDirtyChange={setDirty}
         />
       </div>
     </div>

@@ -250,6 +250,37 @@ class ProjectSummary(BaseModel):
     updated_at: datetime
 
 
+class TrashedProject(ProjectSummary):
+    deleted_at: datetime
+    purge_at: datetime  # cuándo se borrará del todo
+
+
+class ScoreState(BaseModel):
+    """Estado ligero de la partitura: el editor lo consulta al recuperar el foco
+    para saber si alguien (otra pestaña, un asistente vía MCP…) la cambió."""
+
+    etag: Optional[str] = None
+    updated_at: datetime
+    # Origen de la última versión del historial (editor, mcp, api, restore…).
+    last_source: Optional[str] = None
+    last_label: str = ""
+
+
+class VersionRead(BaseModel):
+    id: str
+    etag: str
+    size: int
+    source: str
+    label: str
+    created_at: datetime
+    current: bool = False
+
+
+class VersionRestore(BaseModel):
+    # ETag que el cliente tiene ahora (si cambió entretanto → 409).
+    expected_etag: Optional[str] = None
+
+
 class ProjectRead(ProjectSummary):
     score: dict
     # ETag de contenido de la partitura (None si el proyecto aún no tiene).
@@ -328,6 +359,8 @@ class ApiTokenCreate(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     # Días de validez; None = no caduca (se puede revocar en cualquier momento).
     expires_in_days: Optional[int] = Field(default=90, ge=1, le=366)
+    # Permitir también escribir (crear, editar, mover, borrar). Lectura siempre.
+    write: bool = True
 
 
 class ApiTokenRead(BaseModel):
