@@ -5,7 +5,7 @@ import { useAuth } from "../auth/AuthContext";
 import NewProjectModal from "../components/NewProjectModal";
 import Icon from "../components/ui/Icon";
 import Tooltip from "../components/ui/Tooltip";
-import { api, type Folder, type ProjectSummary, type TrashedProject } from "../lib/api";
+import { api, ApiError, type Folder, type ProjectSummary, type TrashedProject } from "../lib/api";
 
 const DRAG_KEY = "application/x-musix-project";
 
@@ -37,10 +37,21 @@ export default function DashboardPage() {
   }
 
   async function refresh() {
-    const [f, p] = await Promise.all([api.listFolders(), api.listProjects()]);
-    setFolders(f);
-    setProjects(p);
-    setLoading(false);
+    try {
+      const [f, p] = await Promise.all([api.listFolders(), api.listProjects()]);
+      setFolders(f);
+      setProjects(p);
+    } catch (e) {
+      // Sesión caducada o revocada: al login, en vez de quedarse en «Cargando…».
+      if (e instanceof ApiError && e.status === 401) {
+        logout();
+        navigate("/login", { replace: true });
+        return;
+      }
+      throw e;
+    } finally {
+      setLoading(false);
+    }
   }
 
   useEffect(() => {

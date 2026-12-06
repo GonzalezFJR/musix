@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
-import { api, setToken, type ProfileUpdate, type User } from "../lib/api";
+import { api, getToken, setToken, type ProfileUpdate, type User } from "../lib/api";
 import { useTheme } from "../theme/ThemeContext";
 
 interface AuthState {
@@ -41,11 +41,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // Al cargar, intenta recuperar el usuario con el token guardado. Si falla,
   // limpiamos el token (el usuario quedará en null → rutas protegidas redirigen).
+  // Solo si sigue siendo el mismo token: al volver de Google, el callback guarda
+  // uno nuevo mientras esta comprobación (con el viejo, caducado) aún está en vuelo,
+  // y su 401 tardío no debe borrar la sesión recién abierta.
   useEffect(() => {
+    const initial = getToken();
+    if (!initial) {
+      setLoading(false);
+      return;
+    }
     api
       .me()
-      .then(adopt)
-      .catch(() => api.logout())
+      .then((u) => {
+        if (getToken() === initial) adopt(u);
+      })
+      .catch(() => {
+        if (getToken() === initial) api.logout();
+      })
       .finally(() => setLoading(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
