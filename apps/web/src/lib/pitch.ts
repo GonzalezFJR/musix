@@ -43,3 +43,27 @@ export function midiToName(midi: number): string {
   const octave = Math.floor(midi / 12) - 1;
   return `${NOTE_NAMES[pc]}${octave}`;
 }
+
+// Paso diatónico de la LÍNEA SUPERIOR del pentagrama según la clave (índice = enum
+// Clef de AlphaTab: Neutral, C3, C4, F4, G2). Es la tabla con la que AlphaTab coloca
+// las cabezas: Sol → Fa5, Fa → La3, Do en 3ª → Sol4, Do en 4ª → Mi4.
+const CLEF_TOP_STEP = [38, 32, 30, 26, 38];
+
+/** Paso diatónico de la línea superior del pentagrama con esa clave. */
+export function clefTopStep(clef: number): number {
+  return CLEF_TOP_STEP[clef] ?? 38;
+}
+
+/** Paso diatónico de la línea central (3ª) del pentagrama con esa clave. */
+export function clefMiddleStep(clef: number): number {
+  return clefTopStep(clef) - 4;
+}
+
+// Desplazamiento de la altura ESCRITA respecto de la real por una marca de octava
+// (enum Ottavia de AlphaTab: 15ma, 8va, normal, 8vb, 15mb), como hace AlphaTab al pintar.
+const OTTAVA_SHIFT = [-24, -12, 0, 12, 24];
+
+/** Semitonos que suma una marca de octava a la altura escrita. */
+export function ottavaShift(ottava: number): number {
+  return OTTAVA_SHIFT[ottava] ?? 0;
+}

@@ -1,6 +1,6 @@
 // Glifos de NOTACIÓN musical dibujados como SVG propios (no tipografía): figuras,
-// puntillo, reguladores (crescendo/diminuendo), tresillo, ligadura y barras de
-// repetición. Separados de `Icon` (iconos de interfaz) porque son lenguaje musical.
+// puntillo, reguladores (crescendo/diminuendo), tresillo, ligaduras, barras de
+// repetición, articulaciones (staccato, acentos, calderón) y técnicas de guitarra. Separados de `Icon` (iconos de interfaz) porque son lenguaje musical.
 // Lienzo 24×24, `currentColor` para heredar el color del contenedor.
 import type { SVGProps } from "react";
 
@@ -17,7 +17,15 @@ export type GlyphName =
   | "triplet"
   | "tie"
   | "repeatStart"
-  | "repeatEnd";
+  | "repeatEnd"
+  | "slur"
+  | "staccato"
+  | "accent"
+  | "marcato"
+  | "fermata"
+  | "vibrato"
+  | "bend"
+  | "slide";
 
 const STROKE = {
   fill: "none",
@@ -141,6 +149,52 @@ const GLYPHS: Record<GlyphName, React.ReactNode> = {
       <circle {...FILL} cx={6} cy={14.5} r={1.4} />
       <path {...STROKE} d="M9.5 4v16" />
       <rect {...FILL} x={13.4} y={4} width={2.6} height={16} rx={0.6} />
+    </>
+  ),
+  // Ligadura de expresión: arco largo sobre dos cabezas.
+  slur: (
+    <>
+      <path {...STROKE} d="M4 10q8 -7 16 0" />
+      {headFilled(5.5, 17)}
+      {headFilled(18.5, 17)}
+    </>
+  ),
+  staccato: (
+    <>
+      <circle {...FILL} cx={12} cy={7} r={1.8} />
+      {headFilled(12, 17)}
+    </>
+  ),
+  accent: (
+    <>
+      <path {...STROKE} d="M7 4.5l10 3l-10 3" />
+      {headFilled(12, 17)}
+    </>
+  ),
+  marcato: (
+    <>
+      <path {...STROKE} d="M8 11l4 -7l4 7" />
+      {headFilled(12, 17)}
+    </>
+  ),
+  fermata: (
+    <>
+      <path {...STROKE} d="M4 16a8 8 0 0 1 16 0" />
+      <circle {...FILL} cx={12} cy={14} r={1.7} />
+    </>
+  ),
+  vibrato: <path {...STROKE} d="M3 12q2 -4 4 0t4 0t4 0t4 0t2 -1" />,
+  bend: (
+    <>
+      <path {...STROKE} d="M5 20q9 0 10 -13" />
+      <path {...STROKE} d="M11.5 9.5l3.5 -3.5l2.5 4" />
+    </>
+  ),
+  slide: (
+    <>
+      {headFilled(6, 16)}
+      <path {...STROKE} d="M9 14l8 -6" />
+      {headFilled(19, 7)}
     </>
   ),
 };

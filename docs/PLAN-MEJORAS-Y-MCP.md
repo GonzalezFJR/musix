@@ -539,6 +539,16 @@ impacto:
 | P8 | **Cursor de pentagrama** | falla en sistemas sin notas; ↑↓ sobre nota sube semitonos | anclar con la geometría del pentagrama; ↑↓ por línea/espacio con alteración de la armadura |
 | P9 | **Notación que falta** | sin ligadura de expresión, solo tresillos, sin indicación de tempo | ligadura de expresión, cambios de tempo, staccato, acento, calderón; después bends, slides, ligados de guitarra |
 
+**Estado (6 dic 2026): P1–P9 hechos.** P1–P5 en el commit `809e576`; P6–P9 en el
+siguiente. Lo que queda abierto:
+
+- **Notación**: faltan las notas de adorno y los armónicos.
+- **Limitaciones de AlphaTab**:
+  - La ligadura de expresión solo se dibuja en el pentagrama, no en la tablatura.
+  - Ni la ligadura de expresión ni el calderón suenan.
+  - Una cadena de ligados de guitarra que cruza una barra de compás puede dar un error
+    de dibujo. Es de AlphaTab, no del editor.
+
 Fuera de este bloque: la decisión de la marca de agua (sección 7), y D.S. con repeticiones.
 Por convención, tras un D.S. o D.C. no se repite salvo que la partitura diga lo
 contrario, así que lo que se describía como fallo puede ser el comportamiento correcto.

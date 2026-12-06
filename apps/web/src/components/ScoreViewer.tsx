@@ -2,7 +2,7 @@ import * as alphaTab from "@coderline/alphatab";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useAuth } from "../auth/AuthContext";
-import { useShortcuts } from "../hooks/useShortcuts";
+import { isTyping, useShortcuts } from "../hooks/useShortcuts";
 import { useTheme, type Theme } from "../theme/ThemeContext";
 import { api, ApiError, type SfzInstrument } from "../lib/api";
 import {
@@ -27,7 +27,26 @@ import {
   type ScaleAssignment,
 } from "../lib/scales";
 import { MetronomeEngine, type MetronomeBar, type MetronomeConfig } from "../lib/metronome";
-import { diatonicStepFromMidi, midiFromDiatonicStep, midiToName } from "../lib/pitch";
+import {
+  clefMiddleStep,
+  clefTopStep,
+  diatonicStepFromMidi,
+  midiFromDiatonicStep,
+  midiToName,
+  ottavaShift,
+} from "../lib/pitch";
+import {
+  assignStrings,
+  beatTicks,
+  buildBeats,
+  clipToText,
+  copyBeats,
+  parseClipText,
+  durationTicks,
+  setNotePitch,
+  splitTicks,
+  type Clip,
+} from "../lib/clipboard";
 import Icon from "./ui/Icon";
 import MusicGlyph, { type GlyphName } from "./ui/MusicGlyph";
 import Tooltip from "./ui/Tooltip";
@@ -144,6 +163,20 @@ interface Selection {
   chordId: string | null; // id del acorde del beat
   beatId: number; // id del beat (para keyear inputs controlados)
   section: string; // título de sección del compás (masterBar.section)
+  tempo: number; // tempo vigente en el compás (BPM)
+  tempoHere: boolean; // el compás lleva su propio cambio de tempo
+  stringed: boolean; // pentagrama de cuerda (técnicas de guitarra)
+  // Marcas de las notas señaladas (todas las del beat o la del cursor, ver markNotes).
+  slur: boolean;
+  staccato: boolean;
+  accent: number; // AccentuationType: 0 ninguno, 1 normal, 2 fuerte
+  fermata: boolean;
+  hammer: boolean;
+  slideIn: number; // SlideInType
+  slideOut: number; // SlideOutType
+  palmMute: boolean;
+  vibrato: boolean;
+  bend: number; // 0 sin bend; si no, valor máximo en cuartos de tono (2 = ½, 4 = 1)
 }
 
 const DYNAMICS: { label: string; value: number; desc: string }[] = [
@@ -153,6 +186,15 @@ const DYNAMICS: { label: string; value: number; desc: string }[] = [
   { label: "mf", value: 4, desc: "Mezzo forte · medio fuerte" },
   { label: "f", value: 5, desc: "Forte · fuerte" },
   { label: "ff", value: 6, desc: "Fortissimo · muy fuerte" },
+];
+// Slides de la nota (entrada y salida), como en Guitar Pro.
+const SLIDES: { label: string; dir: "in" | "out"; value: number }[] = [
+  { label: "Legato (ligado a la siguiente)", dir: "out", value: alphaTab.model.SlideOutType.Legato },
+  { label: "Shift (a la siguiente)", dir: "out", value: alphaTab.model.SlideOutType.Shift },
+  { label: "Salida hacia abajo", dir: "out", value: alphaTab.model.SlideOutType.OutDown },
+  { label: "Salida hacia arriba", dir: "out", value: alphaTab.model.SlideOutType.OutUp },
+  { label: "Entrada desde abajo", dir: "in", value: alphaTab.model.SlideInType.IntoFromBelow },
+  { label: "Entrada desde arriba", dir: "in", value: alphaTab.model.SlideInType.IntoFromAbove },
 ];
 const CLEFS: { label: string; value: alphaTab.model.Clef }[] = [
   { label: "Sol", value: alphaTab.model.Clef.G2 },
@@ -208,6 +250,20 @@ function isConflict(err: unknown) {
 function isRetryable(err: unknown) {
   if (!(err instanceof ApiError)) return true; // fetch sin red → TypeError
   return err.status >= 500 || err.status === 429 || err.status === 408;
+}
+
+// Paso de deshacer/rehacer: la partitura entera (JSON) y dónde estaba el cursor.
+interface CursorAt {
+  id: number;
+  t: number;
+  s: number;
+  b: number;
+  v: number;
+  string: number;
+}
+interface UndoEntry {
+  json: string;
+  at: CursorAt | null;
 }
 
 interface Props {
@@ -485,6 +541,12 @@ export default function ScoreViewer({
   // Selección múltiple (arrastrando): beats sobre los que aplicar operaciones en lote.
   const [multiBeats, setMultiBeats] = useState<Beat[]>([]);
   const multiBeatsRef = useRef<Beat[]>([]);
+  // Cambia la selección múltiple dejando el ref al día al momento (las funciones que
+  // la leen justo después no esperan al re-render).
+  const setSel = (beats: Beat[]) => {
+    multiBeatsRef.current = beats;
+    setMultiBeats(beats);
+  };
   const draggingRef = useRef(false);
   const dragStartRef = useRef<Beat | null>(null);
   // Modal de anotación activo: texto, acorde o sección.
@@ -529,6 +591,13 @@ export default function ScoreViewer({
   const [multiBoxes, setMultiBoxes] = useState<{ x: number; y: number; w: number; h: number }[]>([]);
   // Y (cliente) del último clic, para fijar el tono según dónde se pincha en el pentagrama.
   const clickClientYRef = useRef<number | null>(null);
+  const clickShiftRef = useRef(false); // el clic en curso lleva Mayús (amplía la selección)
+  // Aviso breve, no bloqueante (p. ej. «Compás borrado · Ctrl+Z para deshacer»).
+  const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
+  const toastTimerRef = useRef<number | undefined>(undefined);
+  const toastRef = useRef<string | null>(null); // último aviso (para tests E2E)
+  // Portapapeles en memoria (respaldo si el del sistema no está disponible).
+  const clipRef = useRef<Clip | null>(null);
   // Figura activa de la barra de herramientas (la que se coloca). Por defecto: negra.
   const [placeDuration, setPlaceDuration] = useState<alphaTab.model.Duration>(
     alphaTab.model.Duration.Quarter,
@@ -545,8 +614,8 @@ export default function ScoreViewer({
   }, [placeDots]);
 
   // Undo / redo (snapshots JSON del Score)
-  const undoRef = useRef<string[]>([]);
-  const redoRef = useRef<string[]>([]);
+  const undoRef = useRef<UndoEntry[]>([]);
+  const redoRef = useRef<UndoEntry[]>([]);
   const [undoCount, setUndoCount] = useState(0);
   const [redoCount, setRedoCount] = useState(0);
   const freshLoadRef = useRef(true); // distingue carga nueva de recarga por edición
@@ -657,6 +726,14 @@ export default function ScoreViewer({
       placeNote: () => placeNoteAtCaret(),
       caretStep: () => caretStepRef.current,
       cursor: () => cursorRef.current,
+      selection: () => multiBeatsRef.current,
+      selectRange: (a: Beat, b: Beat) => {
+        dragStartRef.current = a;
+        selectBeat(b);
+        setSel(a === b ? [] : beatsBetween(a, b));
+      },
+      toast: () => toastRef.current,
+      metronome: () => metroRef.current,
       fullReload: () => {
         const json = alphaTab.model.JsonConverter.scoreToJson(api.score!);
         api.renderScore(alphaTab.model.JsonConverter.jsonToScore(json), [-1]);
@@ -711,6 +788,7 @@ export default function ScoreViewer({
       setSelection(null);
       setOverlay(null);
       setPlayedBeat(null);
+      setSel([]); // los beats de la selección eran de la partitura anterior
       cursorRef.current = { beat: null, string: 3 };
 
       if (freshLoadRef.current) {
@@ -771,23 +849,33 @@ export default function ScoreViewer({
     });
     api.beatMouseDown.on((beat) => {
       if (!editModeRef.current) return;
+      // Mayús+clic: amplía la selección desde el ancla (o el cursor) hasta este beat,
+      // en la misma voz y pentagrama; sirve para seleccionar compases enteros.
+      const anchor = dragStartRef.current ?? cursorRef.current.beat;
+      if (clickShiftRef.current && anchor && anchor !== beat && sameVoice(anchor, beat)) {
+        dragStartRef.current = anchor;
+        selectBeat(beat);
+        setSel(beatsBetween(anchor, beat));
+        return;
+      }
       dragStartRef.current = beat;
-      setMultiBeats([]); // un clic simple reinicia la selección múltiple
+      setSel([]); // un clic simple reinicia la selección múltiple
       selectBeat(beat);
     });
     // Arrastre sobre beats → selección múltiple (desde el beat inicial hasta el actual).
     api.beatMouseMove.on((beat) => {
       if (!editModeRef.current || !draggingRef.current || !dragStartRef.current) return;
       if (beat === dragStartRef.current) {
-        if (multiBeatsRef.current.length) setMultiBeats([]);
+        if (multiBeatsRef.current.length) setSel([]);
         return;
       }
-      setMultiBeats(beatsBetween(dragStartRef.current, beat));
+      setSel(beatsBetween(dragStartRef.current, beat));
     });
     // Captura la Y del clic (fase de captura, antes que AlphaTab) para poder fijar el
     // tono según la altura donde se pincha en el pentagrama (líneas/espacios).
     const onDown = (e: MouseEvent) => {
       clickClientYRef.current = e.clientY;
+      clickShiftRef.current = e.shiftKey;
       draggingRef.current = true;
     };
     const onUp = () => {
@@ -1022,42 +1110,74 @@ export default function ScoreViewer({
     const api = apiRef.current;
     return api?.score ? alphaTab.model.JsonConverter.scoreToJson(api.score) : null;
   }
+  // Dónde está el cursor (para devolverlo ahí al deshacer/rehacer): por id de beat y,
+  // si ese beat ya no existe, por pista/pentagrama/compás/voz.
+  function cursorAt(): CursorAt | null {
+    const { beat, string } = cursorRef.current;
+    const v = (beat as any)?.voice;
+    if (!beat || !v?.bar?.staff) return null;
+    return { id: beat.id, t: v.bar.staff.track.index, s: v.bar.staff.index, b: v.bar.index, v: v.index, string };
+  }
   function snapshot() {
     const j = currentJson();
     if (!j) return;
-    undoRef.current.push(j);
+    undoRef.current.push({ json: j, at: cursorAt() });
     if (undoRef.current.length > 60) undoRef.current.shift();
     redoRef.current = [];
     setUndoCount(undoRef.current.length);
     setRedoCount(0);
   }
-  function loadSnapshot(json: string) {
+  function loadSnapshot(entry: UndoEntry) {
     const api = apiRef.current;
     if (!api) return;
     freshLoadRef.current = false;
+    dragStartRef.current = null;
     try {
-      api.renderScore(alphaTab.model.JsonConverter.jsonToScore(json));
+      api.renderScore(alphaTab.model.JsonConverter.jsonToScore(entry.json));
       midiDirtyRef.current = true;
     } catch (err) {
       console.error("[edit] loadSnapshot", err);
+    }
+    // El cursor vuelve a donde estaba al hacer esa edición: el mismo beat (mismo id)
+    // o, si ya no existe, el primero de su compás.
+    const at = entry.at;
+    const bars = at ? api.score?.tracks[at.t]?.staves[at.s]?.bars : null;
+    if (at && bars?.length) {
+      let beat: Beat | null = null;
+      for (const bar of bars) for (const v of bar.voices) for (const b of v.beats) if (b.id === at.id) beat = b;
+      const bar = bars[Math.min(at.b, bars.length - 1)];
+      beat ??= bar.voices[at.v]?.beats[0] ?? bar.voices[0]?.beats[0] ?? null;
+      if (beat) {
+        cursorRef.current = { beat, string: at.string };
+        caretStepRef.current = null;
+        updateSelection();
+      }
     }
     markDirty();
   }
   function undo() {
     const cur = currentJson();
     if (!undoRef.current.length || !cur) return;
-    redoRef.current.push(cur);
-    loadSnapshot(undoRef.current.pop() as string);
+    redoRef.current.push({ json: cur, at: cursorAt() });
+    loadSnapshot(undoRef.current.pop()!);
     setUndoCount(undoRef.current.length);
     setRedoCount(redoRef.current.length);
   }
   function redo() {
     const cur = currentJson();
     if (!redoRef.current.length || !cur) return;
-    undoRef.current.push(cur);
-    loadSnapshot(redoRef.current.pop() as string);
+    undoRef.current.push({ json: cur, at: cursorAt() });
+    loadSnapshot(redoRef.current.pop()!);
     setUndoCount(undoRef.current.length);
     setRedoCount(redoRef.current.length);
+  }
+
+  // Aviso breve en pantalla (no bloquea; desaparece solo).
+  function showToast(text: string) {
+    window.clearTimeout(toastTimerRef.current);
+    toastRef.current = text;
+    setToast({ id: Date.now(), text });
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3500);
   }
 
   // ── Edición (cursor: compás + cuerda) ──────────────────────────
@@ -1073,70 +1193,67 @@ export default function ScoreViewer({
   function isPitched(beat: Beat): boolean {
     return (beat as any).voice?.bar?.clef !== alphaTab.model.Clef.Neutral;
   }
-  // Ancla la posición vertical en una nota REAL del mismo sistema (misma fila): nos
-  // da (Y absoluta, paso diatónico) sin tener que calcular la geometría de la clave.
-  // Devuelve también el medio-interlineado (alto del pentagrama / 8).
-  function systemAnchor(beat: Beat): { y: number; step: number; half: number } | null {
+  // Semitonos de la altura ESCRITA (la que se ve en el pentagrama) sobre la real en
+  // este beat: marcas de octava (del beat y de la clave) y transposición de lectura,
+  // igual que AlphaTab al colocar las cabezas.
+  function writtenOffset(beat: Beat): number {
+    const bar = (beat as any).voice?.bar;
+    return (
+      ottavaShift(beat.ottava as number) +
+      ottavaShift((bar?.clefOttava ?? 2) as number) -
+      (bar?.staff?.displayTranspositionPitch ?? 0)
+    );
+  }
+  // Geometría del pentagrama de notación estándar del compás del beat, sacada del
+  // propio pentagrama (no de sus notas): Y de la línea superior, medio interlineado y
+  // paso diatónico de esa línea según la clave. Funciona en sistemas sin notas y en
+  // compases vacíos. `null` si el pentagrama no se ve (p. ej. solo tablatura).
+  function staffGeometry(beat: Beat): { top: number; half: number; topStep: number } | null {
     const bl = (apiRef.current as any)?.renderer?.boundsLookup;
     const bar = (beat as any).voice?.bar;
     const staff = bar?.staff;
-    if (!bl || !staff) return null;
-    const self = bl.findBeat(beat);
-    if (!self) return null;
-    const rowY = self.barBounds.visualBounds.y;
-    const keySig = bar.keySignature as number;
-    const dispT = staff.displayTranspositionPitch as number;
-    for (const b of staff.bars) {
-      for (const v of b.voices) {
-        for (const bt of v.beats) {
-          if (!bt.notes?.length) continue;
-          const bb = bl.findBeat(bt);
-          if (!bb?.notes || bb.barBounds.visualBounds.y !== rowY) continue;
-          const nb = bb.notes[0];
-          const displayMidi = nb.note.realValue - dispT;
-          return {
-            y: nb.noteHeadBounds.y + nb.noteHeadBounds.h / 2,
-            step: diatonicStepFromMidi(displayMidi, keySig),
-            half: self.barBounds.visualBounds.h / 8,
-          };
-        }
-      }
-    }
-    return null;
+    if (!bl || !staff || !isPitched(beat) || !staff.showStandardNotation) return null;
+    const all = bl.findBeats(beat);
+    if (!all?.length) return null;
+    // Orden de los pentagramas de una pista en AlphaTab: barras (slash), estándar,
+    // numérica, tablatura.
+    const vb = all[Math.min(staff.showSlash ? 1 : 0, all.length - 1)].barBounds.visualBounds;
+    // El renderer mide 4 interlineados (5 líneas); su Y es la de la línea superior.
+    return { top: vb.y, half: vb.h / 8, topStep: clefTopStep(bar.clef as number) };
   }
-  // Paso diatónico por defecto del caret en una posición vacía: el de la nota previa
-  // (continuidad melódica) o, si no hay, el centro del sistema/ancla.
-  function defaultCaretStep(beat: Beat, anchor: { step: number } | null): number {
-    const staff = (beat as any).voice?.bar?.staff;
-    const keySig = (beat as any).voice?.bar?.keySignature as number;
-    const dispT = staff?.displayTranspositionPitch ?? 0;
+  // Paso diatónico por defecto del caret en una posición vacía: en un compás sin notas,
+  // la línea central de la clave; si no, el de la nota previa (continuidad melódica).
+  function defaultCaretStep(beat: Beat): number {
+    const bar0 = (beat as any).voice?.bar;
+    const keySig = bar0?.keySignature as number;
+    const middle = clefMiddleStep((bar0?.clef ?? 4) as number);
     const voiceIdx = (beat as any).voice?.index ?? 0;
+    if (!(bar0?.voices?.[voiceIdx]?.beats ?? []).some((b: Beat) => b.notes?.length)) return middle;
     // recorre hacia atrás beats del mismo voice (este compás y anteriores)
-    let bar = (beat as any).voice?.bar;
+    let bar = bar0;
     let beats: Beat[] = bar?.voices?.[voiceIdx]?.beats ?? [];
     let idx = (beat as any).index - 1;
     while (bar) {
       for (let i = idx; i >= 0; i--) {
         const prev = beats[i];
-        if (prev?.notes?.length) {
-          return diatonicStepFromMidi(prev.notes[0].realValue - dispT, keySig);
-        }
+        const n = prev?.notes?.find((x) => !x.isPercussion);
+        if (n) return diatonicStepFromMidi(n.calculateRealValue(true, false) + writtenOffset(prev), keySig);
       }
       bar = bar.previousBar;
       beats = bar?.voices?.[voiceIdx]?.beats ?? [];
       idx = beats.length - 1;
     }
-    return anchor?.step ?? 0;
+    return middle;
   }
   // Información del caret en la posición actual (para etiqueta + overlay).
   function caretInfo(beat: Beat, string: number) {
     const note = noteAt(beat, string);
     const placement = !note && isPitched(beat);
     if (!placement) return { note, placement, displayMidi: null as number | null };
-    const anchor = systemAnchor(beat);
-    if (caretStepRef.current == null) caretStepRef.current = defaultCaretStep(beat, anchor);
+    const geom = staffGeometry(beat);
+    if (caretStepRef.current == null) caretStepRef.current = defaultCaretStep(beat);
     const keySig = (beat as any).voice?.bar?.keySignature as number;
-    return { note, placement, anchor, displayMidi: midiFromDiatonicStep(caretStepRef.current, keySig) };
+    return { note, placement, geom, displayMidi: midiFromDiatonicStep(caretStepRef.current, keySig) };
   }
   function updateSelection() {
     const { beat, string } = cursorRef.current;
@@ -1147,17 +1264,23 @@ export default function ScoreViewer({
     }
     const barIndex = (beat as any).voice?.bar?.index;
     const info = caretInfo(beat, string);
-    // Nombre de nota = altura ESCRITA (lo que se ve en el pentagrama) = realValue −
-    // displayTranspositionPitch. Así el caret y la nota colocada coinciden.
-    const dispT = (beat as any).voice?.bar?.staff?.displayTranspositionPitch ?? 0;
+    // Nombre de nota = altura ESCRITA (lo que se ve en el pentagrama): real + octavas −
+    // transposición de lectura. Así el caret y la nota colocada coinciden.
+    const off = writtenOffset(beat);
     let label: string;
     if (info.placement) label = `colocar · ${midiToName(info.displayMidi!)} · Enter`;
     else if (info.note?.isStringed)
-      label = `cuerda ${info.note.string} · traste ${info.note.fret} · ${midiToName(info.note.realValue - dispT)}`;
-    else if (info.note) label = midiToName(info.note.realValue - dispT);
+      label = `cuerda ${info.note.string} · traste ${info.note.fret} · ${midiToName(info.note.realValue + off)}`;
+    else if (info.note && !info.note.isPercussion) label = midiToName(info.note.realValue + off);
+    else if (info.note) label = "percusión";
     else label = "posición vacía";
     const bar = (beat as any).voice?.bar;
     const mb = bar?.masterBar;
+    // Estado de las marcas: articulaciones sobre todo el beat; técnicas, la nota señalada.
+    const all: Note[] = beat.notes ?? [];
+    const tech: Note[] = info.note ? [info.note] : all;
+    const every = (ns: Note[], f: (n: Note) => boolean) => ns.length > 0 && ns.every(f);
+    const bendMax = tech[0]?.hasBend ? (tech[0].maxBendPoint?.value ?? 0) : 0;
     setSelection({
       bar: typeof barIndex === "number" ? barIndex + 1 : null,
       label,
@@ -1182,6 +1305,19 @@ export default function ScoreViewer({
       chordId: beat.chordId ?? null,
       beatId: (beat as any).id ?? -1,
       section: mb?.section?.text ?? "",
+      tempo: mb ? tempoAt(mb) : 120,
+      tempoHere: !!mb?.tempoAutomations?.length,
+      stringed: !!bar?.staff?.tuning?.length && !bar?.staff?.isPercussion,
+      slur: tech.some((n) => n.isSlurOrigin),
+      staccato: every(all, (n) => n.isStaccato),
+      accent: every(all, (n) => n.accentuated === all[0].accentuated) ? (all[0].accentuated as number) : 0,
+      fermata: !!mb?.fermata?.has(beat.playbackStart),
+      hammer: every(tech, (n) => n.isHammerPullOrigin),
+      slideIn: tech.length ? (tech[0].slideInType as number) : 0,
+      slideOut: tech.length ? (tech[0].slideOutType as number) : 0,
+      palmMute: every(tech, (n) => n.isPalmMute),
+      vibrato: every(tech, (n) => n.vibrato !== alphaTab.model.VibratoType.None),
+      bend: bendMax,
     });
     updateCursorOverlay();
   }
@@ -1257,12 +1393,14 @@ export default function ScoreViewer({
     let ghost: { x: number; y: number; r: number } | null = null;
     let caretY = staff.y + staff.h / 2; // 3ª línea por defecto
     if (info.note) {
-      caretY = vb.y + vb.h / 2;
-    } else if (info.placement && info.anchor && caretStepRef.current != null) {
-      const a = info.anchor;
-      const gy = a.y - (caretStepRef.current - a.step) * a.half;
+      const head = bb.notes?.find((n: any) => n.note === info.note)?.noteHeadBounds;
+      caretY = head ? head.y + head.h / 2 : vb.y + vb.h / 2;
+    } else if (info.placement && info.geom && caretStepRef.current != null) {
+      // Cabeza fantasma en su línea/espacio, medida sobre el propio pentagrama.
+      const g = info.geom;
+      const gy = g.top + (g.topStep - caretStepRef.current) * g.half;
       caretY = gy;
-      ghost = { x: vb.x + vb.w / 2, y: gy, r: a.half };
+      ghost = { x: vb.x + vb.w / 2, y: gy, r: g.half };
     }
     setOverlay({
       box: { x: vb.x, y: staff.y, w: Math.max(vb.w, 6), h: staff.h },
@@ -1287,11 +1425,11 @@ export default function ScoreViewer({
     cursorRef.current = { beat, string: s };
     // En posición de colocación, el tono lo fija la ALTURA del clic (línea/espacio).
     if (!noteAt(beat, s) && isPitched(beat) && clickClientYRef.current != null) {
-      const anchor = systemAnchor(beat);
+      const g = staffGeometry(beat);
       const wrap = containerRef.current?.parentElement;
-      if (anchor && wrap) {
+      if (g && wrap) {
         const canvasY = clickClientYRef.current - wrap.getBoundingClientRect().top;
-        caretStepRef.current = Math.round(anchor.step + (anchor.y - canvasY) / anchor.half);
+        caretStepRef.current = Math.round(g.topStep - (canvasY - g.top) / g.half);
       }
     }
     clickClientYRef.current = null;
@@ -1331,6 +1469,7 @@ export default function ScoreViewer({
       // recalculan solos al editar: sin esto, una repetición añadida no sonaba hasta
       // recargar. Es barato (un recorrido por los compases).
       api.score.rebuildRepeatGroups();
+      sanitizeLinks(api.score);
       api.score.finish(api.settings);
       if (!opts?.full && typeof barIdx === "number" && barIdx >= 0) {
         api.render({ firstChangedMasterBar: barIdx, reuseViewport: true });
@@ -1342,6 +1481,46 @@ export default function ScoreViewer({
       console.error("[edit] refresh", err);
     }
     markDirty();
+  }
+  // Antes de recalcular tras una edición: quita los enlaces entre notas que apuntan a
+  // notas que ya no están (borradas, pegadas encima…) y deja a cero los que AlphaTab
+  // deriva en `finish` (hammer/pull, slides, arcos de efecto) para que se recalculen
+  // con lo que hay ahora; `finish` los crea pero nunca los borra, así que un H/P
+  // quitado seguiría dibujándose y sonando. Además, al guardar, el JSON referenciaría
+  // ids inexistentes y al recargar fallaría el enlace.
+  function sanitizeLinks(score: alphaTab.model.Score) {
+    const live = new Set<Note>();
+    const beats: Beat[] = [];
+    for (const t of score.tracks)
+      for (const st of t.staves)
+        for (const b of st.bars)
+          for (const v of b.voices)
+            for (const bt of v.beats) {
+              beats.push(bt);
+              for (const n of bt.notes) live.add(n);
+            }
+    const gone = (n: Note | null) => !!n && !live.has(n);
+    for (const n of live) {
+      if (gone(n.slurDestination)) n.slurDestination = null;
+      if (gone(n.slurOrigin)) n.slurOrigin = null;
+      if (n.isSlurDestination && !n.slurOrigin) n.isSlurDestination = false;
+      if (gone(n.tieOrigin)) n.tieOrigin = null;
+      if (gone(n.tieDestination)) n.tieDestination = null;
+      n.hammerPullOrigin = null;
+      n.hammerPullDestination = null;
+      n.slideTarget = null;
+      n.slideOrigin = null;
+      n.isEffectSlurOrigin = false;
+      n.hasEffectSlur = false;
+      n.effectSlurOrigin = null;
+      n.effectSlurDestination = null;
+      (n as any).effectSlur = null;
+    }
+    for (const b of beats) {
+      b.isEffectSlurOrigin = false;
+      b.effectSlurOrigin = null;
+      b.effectSlurDestination = null;
+    }
   }
   function setFret(value: number) {
     const { beat, string } = cursorRef.current;
@@ -1361,6 +1540,7 @@ export default function ScoreViewer({
         beat.dots = placeDotsRef.current;
       }
       try {
+        beat.isEmpty = false; // voz de relleno (GP): con nota ya es contenido
         beat.addNote(note);
       } catch (err) {
         console.error("[edit] addNote", err);
@@ -1380,13 +1560,19 @@ export default function ScoreViewer({
     setFret(v);
   }
   // Supr: sobre una NOTA la quita (si era la única, el beat queda en silencio).
-  // Sobre un SILENCIO, elimina la posición (el beat), salvo que sea el único del compás.
+  // Sobre un SILENCIO: si el compás solo tiene silencios, borra el compás (en todas las
+  // pistas); si no, elimina la posición (el beat). Con selección múltiple, ver
+  // deleteSelection. Sin diálogos: Ctrl+Z deshace.
   function deleteAtCursor() {
+    if (multiBeatsRef.current.length > 1) {
+      deleteSelection();
+      return;
+    }
     const { beat, string } = cursorRef.current;
     if (!beat) return;
     const note = noteAt(beat, string);
-    snapshot();
     if (note) {
+      snapshot();
       try {
         beat.removeNote(note);
       } catch (err) {
@@ -1396,15 +1582,27 @@ export default function ScoreViewer({
       refresh(beat);
       return;
     }
-    // silencio → eliminar la posición
     const voice = (beat as any).voice;
-    const beats: Beat[] = voice?.beats ?? [];
-    if (beats.length <= 1) {
-      // único beat del compás: no dejamos el compás sin posiciones
-      undoRef.current.pop(); // descarta el snapshot (no hubo cambio)
-      setUndoCount(undoRef.current.length);
-      return;
+    const bar = voice?.bar;
+    const score = apiRef.current?.score;
+    // Compás sin notas (solo silencios o vacío) → borrar el compás entero.
+    if (bar && score && barIsRestOnly(bar)) {
+      const why = masterBarBlocker(bar.index);
+      if (!why) {
+        snapshot();
+        deleteMasterBars([bar.index]);
+        showToast("Compás borrado · Ctrl+Z para deshacer");
+        return;
+      }
+      if (voice.beats.length <= 1) {
+        showToast(why);
+        return;
+      }
     }
+    // silencio → eliminar la posición
+    const beats: Beat[] = voice?.beats ?? [];
+    if (beats.length <= 1) return; // único beat del compás: no dejamos el compás sin posiciones
+    snapshot();
     const idx = (beat as any).index;
     beats.splice(idx, 1);
     beats.forEach((b, i) => (b.index = i));
@@ -1413,10 +1611,337 @@ export default function ScoreViewer({
     updateSelection();
     refresh(undefined, { full: true }); // cambio estructural
   }
-  // ↑↓: sobre una NOTA cambian el tono ±1 semitono (cuerda→traste, estándar→octave/
-  // tone). Sobre una posición VACÍA mueven el caret por paso diatónico (línea↔espacio)
-  // mostrando la cabeza fantasma; Enter coloca la nota a esa altura.
-  function changePitch(delta: 1 | -1) {
+  // ¿El compás (todas sus voces) solo tiene silencios?
+  function barIsRestOnly(bar: alphaTab.model.Bar): boolean {
+    return bar.voices.every((v) => v.beats.every((b) => !b.notes?.length));
+  }
+  // Motivo por el que no se puede borrar el compás `index` de la partitura (o null):
+  // queda al menos un compás, y no se borran notas de otras pistas sin avisar.
+  function masterBarBlocker(index: number): string | null {
+    const score = apiRef.current?.score;
+    if (!score || score.masterBars.length <= 1) return "La partitura necesita al menos un compás";
+    for (const t of score.tracks)
+      for (const st of t.staves) {
+        const b = st.bars[index];
+        if (b && !barIsRestOnly(b)) return `El compás ${index + 1} tiene notas en otra pista`;
+      }
+    return null;
+  }
+  // Supr con selección múltiple, en dos tiempos: 1º vacía lo seleccionado (las notas
+  // pasan a silencios; un compás seleccionado entero queda como silencio de compás);
+  // 2º, si ya no había notas, borra los compases que han quedado vacíos.
+  function deleteSelection() {
+    const sel = multiBeatsRef.current;
+    if (sel.length < 2) return;
+    snapshot();
+    if (sel.some((b) => b.notes?.length)) {
+      const fresh = clearBeats(sel);
+      setSel(fresh);
+      cursorRef.current = { beat: fresh[0], string: cursorRef.current.string };
+      dragStartRef.current = fresh[0];
+      updateSelection();
+      refresh(fresh[0], { full: true });
+      showToast("Selección vaciada · Supr otra vez borra los compases vacíos");
+      return;
+    }
+    const bars = [...new Set(sel.map((b) => (b as any).voice.bar as alphaTab.model.Bar))];
+    const candidates = bars.filter(barIsRestOnly).map((b) => b.index);
+    const blocked = candidates.filter((i) => masterBarBlocker(i)?.includes("otra pista"));
+    let del = candidates.filter((i) => !blocked.includes(i));
+    const total = apiRef.current?.score?.masterBars.length ?? 0;
+    if (del.length >= total) del = del.slice(1); // al menos un compás
+    if (!del.length) {
+      undoRef.current.pop();
+      setUndoCount(undoRef.current.length);
+      showToast(blocked.length ? "Los compases tienen notas en otras pistas" : "No hay compases vacíos que borrar");
+      return;
+    }
+    setSel([]);
+    dragStartRef.current = null;
+    deleteMasterBars(del);
+    const kept = blocked.length ? ` · ${blocked.length} con notas en otras pistas se conservan` : "";
+    showToast(`${del.length === 1 ? "Compás borrado" : `${del.length} compases borrados`}${kept} · Ctrl+Z para deshacer`);
+  }
+  // Vacía los beats dados (misma voz): un compás seleccionado entero queda con un
+  // silencio de compás completo; en los demás, cada beat pasa a silencio de su misma
+  // figura. Devuelve los beats que ocupan ahora la selección.
+  function clearBeats(beats: Beat[]): Beat[] {
+    const M = alphaTab.model;
+    let nextId = maxBeatId() + 1;
+    const out: Beat[] = [];
+    const byBar = new Map<any, Beat[]>();
+    for (const b of beats) {
+      const v = (b as any).voice;
+      byBar.set(v, [...(byBar.get(v) ?? []), b]);
+    }
+    for (const [voice, list] of byBar) {
+      const whole = list.length === voice.beats.length;
+      const make = (src: Beat | null) => {
+        const r = new M.Beat();
+        r.id = nextId++;
+        if (src) {
+          r.duration = src.duration;
+          r.dots = src.dots;
+          r.tupletNumerator = src.tupletNumerator;
+          r.tupletDenominator = src.tupletDenominator;
+        } else r.duration = M.Duration.Whole;
+        return r;
+      };
+      const made: Beat[] = [];
+      const repl: Beat[] = whole
+        ? [make(null)]
+        : voice.beats.flatMap((b: Beat) => {
+            if (!list.includes(b)) return [b];
+            // Las notas de adorno no ocupan tiempo: se quitan sin dejar silencio.
+            if (b.graceType !== M.GraceType.None) return [];
+            const r = make(b);
+            made.push(r);
+            return [r];
+          });
+      voice.beats.splice(0, voice.beats.length);
+      for (const b of repl) {
+        b.voice = voice;
+        voice.beats.push(b);
+      }
+      voice.beats.forEach((b: Beat, i: number) => (b.index = i));
+      out.push(...(whole ? repl : made));
+    }
+    // Solo había notas de adorno: queda el primer beat de la primera voz tocada.
+    if (!out.length) out.push((beats[0] as any).voice.beats[0]);
+    return out;
+  }
+  // ── Copiar, cortar y pegar ─────────────────────────────────────
+  // Copia la selección (o el beat del cursor) con sus notas y efectos. Devuelve el
+  // texto para el portapapeles del sistema; también queda en memoria. `cut`: además
+  // vacía lo copiado (como el primer Supr), en un solo paso de deshacer.
+  function copySelection(cut: boolean): string | null {
+    const beats = targetBeats();
+    if (!beats.length) return null;
+    const clip = copyBeats(beats);
+    clipRef.current = clip;
+    const n = beats.length;
+    const what = n === 1 ? "1 posición" : `${n} posiciones`;
+    if (cut && beats.some((b) => b.notes?.length)) {
+      snapshot();
+      const fresh = clearBeats(beats);
+      if (n > 1) {
+        setSel(fresh);
+        dragStartRef.current = fresh[0];
+      }
+      caretStepRef.current = null;
+      cursorRef.current = { beat: fresh[0], string: cursorRef.current.string };
+      updateSelection();
+      refresh(fresh[0], { full: true });
+      showToast(`${what} ${n === 1 ? "cortada" : "cortadas"} · Ctrl+V pega en el cursor`);
+    } else {
+      showToast(`${what} ${n === 1 ? "copiada" : "copiadas"} · Ctrl+V pega en el cursor`);
+    }
+    return clipToText(clip);
+  }
+  // Pega desde el texto del portapapeles del sistema (si es de Musix) o, si está
+  // vacío, desde la copia en memoria. Cualquier otro texto se ignora.
+  function pasteFromText(text: string | null) {
+    let clip = parseClipText(text);
+    if (!clip) {
+      if (text && text.trim()) {
+        showToast("El portapapeles no contiene notas de Musix");
+        return;
+      }
+      clip = clipRef.current;
+    }
+    if (!clip) {
+      showToast("Nada que pegar: copia antes con Ctrl+C");
+      return;
+    }
+    if (!cursorRef.current.beat) {
+      showToast("Elige dónde pegar: clic en un compás");
+      return;
+    }
+    pasteClip(clip);
+  }
+  // Pega en el cursor SOBRESCRIBIENDO hacia delante (como Guitar Pro): lo pegado ocupa
+  // su duración desde el beat del cursor, reparte los beats por los compases (crea
+  // compases al final si hace falta) y rellena con silencios los huecos que quedan
+  // (final de compás que no admite el beat siguiente, resto de un beat a medio pisar).
+  // En cuerda recalcula cuerda/traste con la afinación de destino; lo que no cabe se
+  // omite y se avisa. Un solo paso de deshacer.
+  function pasteClip(clip: Clip) {
+    const cur = cursorRef.current.beat;
+    const score = apiRef.current?.score;
+    if (!cur || !score) return;
+    const M = alphaTab.model;
+    const startVoice = (cur as any).voice;
+    const voiceIdx: number = startVoice.index;
+    const staff = startVoice.bar.staff as alphaTab.model.Staff;
+    snapshot();
+    let nextBeatId = maxBeatId() + 1;
+    let nextNoteId = maxNoteId() + 1;
+    const { beats: built, skipped } = buildBeats(clip, {
+      staff,
+      maxFret: MAX_FRET,
+      nextBeatId: () => nextBeatId++,
+      nextNoteId: () => nextNoteId++,
+    });
+    // Acordes que el pentagrama de destino aún no conoce.
+    for (const cb of clip.beats) {
+      if (!cb.chord || staff.chords?.get(cb.chord.id)) continue;
+      const chord = new M.Chord();
+      chord.name = cb.chord.name;
+      chord.showName = true;
+      chord.showDiagram = false;
+      chord.showFingering = false;
+      chord.strings = [];
+      staff.addChord(cb.chord.id, chord);
+    }
+    const rest = (ticks: number): Beat[] =>
+      splitTicks(ticks).map((f) => {
+        const r = new M.Beat();
+        r.id = nextBeatId++;
+        r.duration = f.duration;
+        r.dots = f.dots;
+        return r;
+      });
+    // Cola de beats a colocar con su duración. Un silencio de compás completo copiado
+    // vale lo que su compás de origen: se escribe con figuras que sumen eso.
+    const queue: { beat: Beat; ticks: number; pasted: boolean }[] = [];
+    built.forEach((b, i) => {
+      const ticks = clip.beats[i].ticks;
+      const own = durationTicks(b.duration as number, b.dots, b.tupletNumerator, b.tupletDenominator);
+      if (!b.notes.length && own !== ticks) for (const r of rest(ticks)) queue.push({ beat: r, ticks: beatTicksOf(r), pasted: true });
+      else queue.push({ beat: b, ticks, pasted: true });
+    });
+    const ensureVoice = (bar: alphaTab.model.Bar) => {
+      while (bar.voices.length <= voiceIdx) {
+        const v = new M.Voice();
+        const b = new M.Beat();
+        b.id = nextBeatId++;
+        b.duration = M.Duration.Whole;
+        b.isEmpty = true;
+        v.addBeat(b);
+        bar.addVoice(v);
+      }
+      return bar.voices[voiceIdx];
+    };
+    // Desfase (ticks) del cursor dentro de su compás.
+    let pos = 0;
+    for (const b of startVoice.beats as Beat[]) {
+      if (b === cur) break;
+      pos += beatTicks(b);
+    }
+    let bar: alphaTab.model.Bar | null = startVoice.bar;
+    const placed: Beat[] = [];
+    while (queue.length) {
+      if (!bar) {
+        appendBar(voiceIdx);
+        bar = staff.bars[staff.bars.length - 1];
+      }
+      const cap = bar.masterBar.calculateDuration(false);
+      const voice = ensureVoice(bar);
+      const here: Beat[] = [];
+      let end = pos;
+      while (queue.length) {
+        const q = queue[0];
+        // Cabe en lo que queda del compás; o es más largo que un compás entero y
+        // empieza en un compás vacío (se coloca igual: queda marcado como excedido).
+        if (end + q.ticks <= cap || (end === 0 && !here.length)) {
+          here.push(q.beat);
+          if (q.pasted) placed.push(q.beat);
+          end += q.ticks;
+          queue.shift();
+          if (end >= cap) break;
+        } else break;
+      }
+      // Lo siguiente no cabe en este compás: silencio hasta la barra y al siguiente.
+      if (queue.length && end < cap) {
+        here.push(...rest(cap - end));
+        end = cap;
+      }
+      replaceSpan(voice, pos, end, here, cap, rest);
+      bar = bar.nextBar;
+      pos = 0;
+    }
+    // Cursor: justo después de lo pegado, para que pegar otra vez continúe detrás. Si
+    // lo pegado llega al final de la partitura, se crea un compás (como → al final).
+    const last = placed[placed.length - 1];
+    const lv = (last as any)?.voice;
+    let after: Beat | null = lv?.beats[(last as any).index + 1] ?? lv?.bar?.nextBar?.voices?.[voiceIdx]?.beats?.[0];
+    if (!after && last) after = appendBar(voiceIdx);
+    after ??= last ?? cur;
+    setSel([]);
+    dragStartRef.current = null;
+    caretStepRef.current = null;
+    cursorRef.current = { beat: after, string: cursorRef.current.string };
+    updateSelection();
+    refresh(placed[0] ?? after, { full: true });
+    const n = clip.beats.length;
+    const kindMismatch = (clip.kind === "percussion") !== staff.isPercussion;
+    const omit = skipped
+      ? ` · ${skipped} ${skipped === 1 ? "nota omitida" : "notas omitidas"} (${
+          kindMismatch ? "percusión y altura no se mezclan" : "no caben en la afinación"
+        })`
+      : "";
+    showToast(`${n === 1 ? "1 posición pegada" : `${n} posiciones pegadas`}${omit} · Ctrl+Z para deshacer`);
+  }
+  // Ticks de un beat recién creado (aún sin `finish`).
+  function beatTicksOf(b: Beat): number {
+    return durationTicks(b.duration as number, b.dots, b.tupletNumerator, b.tupletDenominator);
+  }
+  // Sustituye en `voice` lo que suena en [a, b) por `beats`. Lo anterior y lo posterior
+  // se conservan; un beat a medio pisar se sustituye por silencios en la parte que no
+  // se pisa. Un silencio de compás completo cuenta como todo el compás.
+  function replaceSpan(
+    voice: alphaTab.model.Voice,
+    a: number,
+    b: number,
+    beats: Beat[],
+    cap: number,
+    rest: (ticks: number) => Beat[],
+  ) {
+    const old = voice.beats.slice();
+    const fullRest = old.length === 1 && !old[0].notes.length;
+    const before: Beat[] = [];
+    const after: Beat[] = [];
+    let head = 0;
+    let tail = 0;
+    let t = 0;
+    for (const ob of old) {
+      const d = fullRest ? cap : beatTicks(ob);
+      const s0 = t;
+      const e0 = t + d;
+      t = e0;
+      if (e0 <= a) before.push(ob);
+      else if (s0 >= b) after.push(ob);
+      else {
+        if (s0 < a) head += a - s0;
+        if (e0 > b) tail += e0 - b;
+      }
+    }
+    const list = [...before, ...rest(head), ...beats, ...rest(tail), ...after];
+    voice.beats.splice(0, voice.beats.length);
+    list.forEach((x, i) => {
+      x.voice = voice;
+      x.index = i;
+      voice.beats.push(x);
+    });
+  }
+
+  // ↑↓: sobre una NOTA la mueven una línea/espacio (paso diatónico con la armadura del
+  // compás); con Mayús, un semitono (cromático). Sobre una posición VACÍA mueven el
+  // caret por paso diatónico mostrando la cabeza fantasma; Enter coloca la nota.
+  // Con selección múltiple, mueven todas las notas seleccionadas.
+  function changePitch(delta: 1 | -1, chromatic = false) {
+    if (multiBeatsRef.current.length > 1) {
+      const notes = multiBeatsRef.current.flatMap((b) => b.notes ?? []).filter((n) => !n.isPercussion);
+      if (!notes.length) return;
+      snapshot();
+      for (const n of notes) {
+        if (chromatic) shiftNote(n, delta);
+        else stepNote(n, delta);
+      }
+      updateSelection();
+      refresh(multiBeatsRef.current[0]);
+      return;
+    }
     const { beat, string } = cursorRef.current;
     if (!beat) return;
     const note = noteAt(beat, string);
@@ -1424,20 +1949,44 @@ export default function ScoreViewer({
       if (isPitched(beat)) moveCaretStep(delta);
       return;
     }
+    if (note.isPercussion) return;
     snapshot();
-    if (note.isStringed) {
-      note.fret = clampFret(note.fret + delta);
-    } else {
-      const midi = note.octave * 12 + note.tone + delta;
-      note.octave = Math.floor(midi / 12);
-      note.tone = ((midi % 12) + 12) % 12;
+    const moved = chromatic ? (shiftNote(note, delta), true) : stepNote(note, delta);
+    if (!moved) {
+      undoRef.current.pop(); // sin cambio (fuera del mástil)
+      setUndoCount(undoRef.current.length);
+      return;
     }
+    // La nota puede haber cambiado de cuerda: el cursor la sigue.
+    cursorRef.current = { beat, string: note.isStringed ? note.string : string };
     updateSelection();
     refresh();
   }
+  // Mueve una nota un paso diatónico (línea↔espacio) según la armadura. En cuerda se
+  // queda en su cuerda si la nueva altura cabe en ella; si no, pasa a la cuerda libre
+  // más cercana donde quepa. Devuelve false si no cabe en ninguna.
+  function stepNote(note: Note, delta: 1 | -1): boolean {
+    const beat = note.beat;
+    const bar = (beat as any).voice?.bar;
+    const staff = bar?.staff;
+    if (!staff || note.isPercussion) return false;
+    const keySig = bar.keySignature as number;
+    const off = writtenOffset(beat);
+    const real = note.calculateRealValue(true, false);
+    const target = midiFromDiatonicStep(diatonicStepFromMidi(real + off, keySig) + delta, keySig) - off;
+    if (note.isStringed && staff.tuning?.length) {
+      const taken = new Set(beat.notes.filter((n) => n !== note).map((n) => n.string));
+      const [s] = assignStrings(staff, [{ pitch: target, pref: note.string }], MAX_FRET, taken);
+      if (s == null) return false;
+      setNotePitch(note, staff, target, s);
+    } else {
+      setNotePitch(note, staff, target, null);
+    }
+    return true;
+  }
   // Mueve el caret de colocación por paso diatónico (no altera el modelo).
   function moveCaretStep(delta: 1 | -1) {
-    if (caretStepRef.current == null) caretStepRef.current = defaultCaretStep(cursorRef.current.beat!, systemAnchor(cursorRef.current.beat!));
+    if (caretStepRef.current == null) caretStepRef.current = defaultCaretStep(cursorRef.current.beat!);
     caretStepRef.current += delta;
     updateSelection();
   }
@@ -1460,53 +2009,44 @@ export default function ScoreViewer({
     return m;
   }
   // Coloca una nota en el beat actual a la altura del caret. En pentagrama de cuerda
-  // elige la cuerda (preferente la del cursor) y calcula el traste; si no hay, octave/tone.
+  // elige la cuerda (preferente la del cursor) y calcula el traste (con cejilla y
+  // transposición); si no hay, octave/tone.
   function placeNoteAtCaret() {
     const { beat, string } = cursorRef.current;
     if (!beat || noteAt(beat, string) || !isPitched(beat)) return;
     const bar = (beat as any).voice.bar;
     const staff = bar.staff;
     const keySig = bar.keySignature as number;
-    if (caretStepRef.current == null) caretStepRef.current = defaultCaretStep(beat, systemAnchor(beat));
-    const realValue = midiFromDiatonicStep(caretStepRef.current, keySig) + (staff.displayTranspositionPitch ?? 0);
-    snapshot();
+    if (caretStepRef.current == null) caretStepRef.current = defaultCaretStep(beat);
+    const realValue = midiFromDiatonicStep(caretStepRef.current, keySig) - writtenOffset(beat);
     const note = new alphaTab.model.Note();
     note.id = maxNoteId() + 1;
-    const tuning: number[] = staff.tuning ?? [];
-    if (tuning.length > 0) {
-      // realValue = fret + stringTuning - transpositionPitch  →  fret = realValue - stringTuning + transp
-      const transp = staff.transpositionPitch ?? 0;
-      const tuningOf = (s: number) => tuning[tuning.length - s];
-      const pref = Math.min(Math.max(string, 1), tuning.length);
-      let chosen = -1;
-      let chosenFret = -1;
-      // prioriza la cuerda del cursor; si el traste no es válido, busca otra (traste menor)
-      for (const s of [pref, ...Array.from({ length: tuning.length }, (_, i) => i + 1)]) {
-        const f = realValue - tuningOf(s) + transp;
-        if (f >= 0 && f <= MAX_FRET) {
-          if (chosen === -1 || f < chosenFret) {
-            chosen = s;
-            chosenFret = f;
-          }
-          if (s === pref) break; // la del cursor tiene prioridad si es válida
-        }
+    if (staff.tuning?.length > 0) {
+      // Cuerda del cursor si la nota cabe en ella; si no, la libre más cercana.
+      const taken = new Set<number>(beat.notes.map((n) => n.string));
+      const pref = Math.min(Math.max(string, 1), staff.tuning.length);
+      const [s] = assignStrings(staff, [{ pitch: realValue, pref }], MAX_FRET, taken);
+      if (s == null) {
+        showToast(`${midiToName(realValue + writtenOffset(beat))} no cabe en el mástil`);
+        return; // fuera del rango del instrumento
       }
-      if (chosen === -1) return; // fuera del rango del instrumento
-      note.string = chosen;
-      note.fret = chosenFret;
+      setNotePitch(note, staff, realValue, s);
     } else {
-      note.octave = Math.floor(realValue / 12);
-      note.tone = ((realValue % 12) + 12) % 12;
+      setNotePitch(note, staff, realValue, null);
     }
+    snapshot();
     beat.duration = placeDurationRef.current; // figura elegida en la barra (no redonda)
     beat.dots = placeDotsRef.current;
     try {
+      beat.isEmpty = false; // voz de relleno (GP): con nota ya es contenido
       beat.addNote(note);
     } catch (err) {
       console.error("[edit] placeNote", err);
       return;
     }
-    cursorRef.current = { beat, string: note.string >= 0 ? note.string : string };
+    // El cursor queda sobre la nota colocada (↑↓ la mueven); en pentagramas sin
+    // cuerdas las notas tienen cuerda -1.
+    cursorRef.current = { beat, string: note.string };
     caretStepRef.current = null;
     updateSelection();
     refresh(beat);
@@ -1548,6 +2088,7 @@ export default function ScoreViewer({
           const beat = new M.Beat();
           beat.id = nextBeatId++; // id único (evita colisión con beats del fichero)
           beat.duration = M.Duration.Whole;
+          beat.isEmpty = v > 0; // las voces 2+ quedan vacías (no se pinta su silencio)
           voice.addBeat(beat);
           bar.addVoice(voice);
           if (v === voiceIndex) firstBeatInVoice = beat;
@@ -1622,6 +2163,7 @@ export default function ScoreViewer({
           const beat = new M.Beat();
           beat.id = nextBeatId++;
           beat.duration = M.Duration.Whole;
+          beat.isEmpty = v > 0; // las voces 2+ quedan vacías (no se pinta su silencio)
           voice.addBeat(beat);
           bar.addVoice(voice);
         }
@@ -1651,25 +2193,82 @@ export default function ScoreViewer({
     refresh(beat, { full: true });
   }
   // Elimina el compás actual de TODAS las pistas (mínimo un compás en la partitura).
+  // Es el botón explícito: borra aunque tenga notas (Ctrl+Z deshace).
   function deleteCurrentBar() {
     const bar = (cursorRef.current.beat as any)?.voice?.bar;
     const score = apiRef.current?.score;
     if (!bar || !score || score.masterBars.length <= 1) return;
-    const at = bar.index;
     snapshot();
-    score.masterBars.splice(at, 1);
-    for (const track of score.tracks) {
-      for (const staff of track.staves) {
-        if (staff.bars.length > at) staff.bars.splice(at, 1);
+    deleteMasterBars([bar.index]);
+    showToast("Compás borrado · Ctrl+Z para deshacer");
+  }
+  // Borra los compases `indices` (masterBar + el compás de cada pentagrama) sin
+  // romper la estructura: lo que marcaba un compás borrado y afecta a lo demás pasa
+  // al compás vecino que sobrevive (inicio de repetición, sección, cambio de tempo y
+  // marcas de salto → al siguiente; fin de repetición → al anterior, si sigue dentro
+  // de su repetición). El cursor va al compás que ocupa ahora esa posición. No hace
+  // snapshot (lo hace quien llama).
+  function deleteMasterBars(indices: number[]) {
+    const score = apiRef.current?.score;
+    if (!score) return;
+    const mbs = score.masterBars;
+    const del = new Set(indices.filter((i) => i >= 0 && i < mbs.length));
+    if (!del.size || del.size >= mbs.length) return;
+    const curBar = (cursorRef.current.beat as any)?.voice?.bar;
+    const trackIdx = curBar?.staff?.track?.index ?? 0;
+    const staffIdx = curBar?.staff?.index ?? 0;
+    const voiceIdx = (cursorRef.current.beat as any)?.voice?.index ?? 0;
+    const survivor = (i: number, dir: 1 | -1) => {
+      for (let j = i + dir; j >= 0 && j < mbs.length; j += dir) if (!del.has(j)) return mbs[j];
+      return null;
+    };
+    const sorted = [...del].sort((a, b) => a - b);
+    for (const i of sorted) {
+      const mb = mbs[i];
+      const next = survivor(i, 1);
+      const prev = survivor(i, -1);
+      if (mb.isRepeatStart && next && !next.isRepeatStart) {
+        // ¿sigue habiendo un fin de repetición tras el siguiente compás superviviente?
+        let closes = false;
+        for (let j = i; j < mbs.length; j++) {
+          if (mbs[j].repeatCount > 0) {
+            closes = !del.has(j) || mbs.indexOf(next) <= j;
+            break;
+          }
+        }
+        if (closes) next.isRepeatStart = true;
       }
+      if (mb.repeatCount > 0 && prev && prev.repeatCount === 0) {
+        let start = 0;
+        for (let j = i; j >= 0; j--)
+          if (mbs[j].isRepeatStart) {
+            start = j;
+            break;
+          }
+        if (mbs.indexOf(prev) >= start) prev.repeatCount = mb.repeatCount;
+      }
+      if (mb.section && next && !next.section) next.section = mb.section;
+      if (mb.tempoAutomations?.length && next && !next.tempoAutomations.length) {
+        const last = mb.tempoAutomations[mb.tempoAutomations.length - 1];
+        last.ratioPosition = 0;
+        next.tempoAutomations = [last];
+      }
+      if (mb.directions?.size) {
+        const to = next ?? prev;
+        if (to) for (const d of mb.directions) to.addDirection(d);
+      }
+    }
+    for (const i of [...sorted].reverse()) {
+      mbs.splice(i, 1);
+      for (const track of score.tracks)
+        for (const staff of track.staves) if (staff.bars.length > i) staff.bars.splice(i, 1);
     }
     relinkBars(score);
     // Cursor al primer beat del compás que ocupa ahora esa posición (o el anterior).
-    const trackIdx = bar.staff?.track?.index ?? 0;
-    const staffIdx = bar.staff?.index ?? 0;
     const bars = score.tracks[trackIdx]?.staves[staffIdx]?.bars ?? [];
-    const target = bars[Math.min(at, bars.length - 1)];
-    const beat = target?.voices[0]?.beats[0] ?? null;
+    const target = bars[Math.min(sorted[0], bars.length - 1)];
+    const beat = target?.voices[voiceIdx]?.beats[0] ?? target?.voices[0]?.beats[0] ?? null;
+    caretStepRef.current = null;
     cursorRef.current = { beat, string: cursorRef.current.string };
     updateSelection();
     refresh(beat, { full: true });
@@ -1709,6 +2308,8 @@ export default function ScoreViewer({
     const voice = (beat as any)?.voice;
     const beats = voice?.beats;
     if (!beat || !beats) return;
+    if (multiBeatsRef.current.length) setSel([]); // moverse sin Mayús suelta la selección
+    dragStartRef.current = null;
     const idx = (beat as any).index;
     let target = beats[idx + dir] as Beat | undefined;
     if (target) {
@@ -1925,6 +2526,201 @@ export default function ScoreViewer({
     refresh(cursorRef.current.beat, { full: true });
   }
 
+  // ── Notación: ligadura de expresión, tempo, articulaciones, técnicas ──
+  // Tempo vigente en un compás: el último cambio en él o antes (120 si no hay ninguno,
+  // como AlphaTab).
+  function tempoAt(mb: alphaTab.model.MasterBar): number {
+    for (let m: alphaTab.model.MasterBar | null = mb; m; m = m.previousMasterBar) {
+      const a = m.tempoAutomations;
+      if (a?.length) return a[a.length - 1].value;
+    }
+    return 120;
+  }
+  // Indicación de tempo (♩ = BPM) desde el compás del cursor: un cambio de tempo en
+  // el masterBar, que el MIDI (y con él la reproducción y el metrónomo) sigue en
+  // cuanto se regenera.
+  function setTempo(bpm: number) {
+    const mb = (cursorRef.current.beat as any)?.voice?.bar?.masterBar as alphaTab.model.MasterBar | undefined;
+    if (!mb || !Number.isFinite(bpm)) return;
+    const v = Math.round(Math.min(400, Math.max(20, bpm)));
+    const here = mb.tempoAutomations?.[0];
+    if (here ? here.value === v : tempoAt(mb) === v && mb.index > 0) return; // sin cambio
+    snapshot();
+    if (here) here.value = v;
+    else mb.tempoAutomations = [alphaTab.model.Automation.buildTempoAutomation(false, 0, v, 2)];
+    updateSelection();
+    refresh(cursorRef.current.beat, { full: true });
+  }
+  // Quita el cambio de tempo del compás (sigue el tempo anterior). El primero se queda.
+  function removeTempo() {
+    const mb = (cursorRef.current.beat as any)?.voice?.bar?.masterBar as alphaTab.model.MasterBar | undefined;
+    if (!mb || mb.index === 0 || !mb.tempoAutomations?.length) return;
+    snapshot();
+    mb.tempoAutomations = [];
+    updateSelection();
+    refresh(cursorRef.current.beat, { full: true });
+  }
+  // Notas sobre las que actúa una marca: las de la selección múltiple; si no, en las
+  // de tipo "nota" (técnicas) la del cursor y en las de tipo "beat" (articulaciones)
+  // todas las del beat (un acorde lleva un solo staccato/acento).
+  function markNotes(scope: "beat" | "note"): Note[] {
+    const sel = multiBeatsRef.current;
+    if (sel.length > 1) return sel.flatMap((b) => b.notes ?? []);
+    const { beat, string } = cursorRef.current;
+    if (!beat) return [];
+    const n = scope === "note" ? noteAt(beat, string) : null;
+    return n ? [n] : [...(beat.notes ?? [])];
+  }
+  // Pone o quita una marca: si todas las notas la tienen, se quita; si no, se pone.
+  function toggleNoteMark(
+    scope: "beat" | "note",
+    has: (n: Note) => boolean,
+    set: (n: Note, on: boolean) => void,
+    only: (n: Note) => boolean = () => true,
+  ) {
+    const notes = markNotes(scope).filter(only);
+    if (!notes.length) {
+      showToast("Selecciona una nota");
+      return;
+    }
+    const on = !notes.every(has);
+    snapshot();
+    notes.forEach((n) => set(n, on));
+    updateSelection();
+    refresh(notes[0].beat);
+  }
+  const stringedOnly = (n: Note) => n.isStringed;
+  function toggleStaccato() {
+    toggleNoteMark("beat", (n) => n.isStaccato, (n, on) => (n.isStaccato = on));
+  }
+  function toggleAccent(type: alphaTab.model.AccentuationType) {
+    const none = alphaTab.model.AccentuationType.None;
+    toggleNoteMark("beat", (n) => n.accentuated === type, (n, on) => (n.accentuated = on ? type : none));
+  }
+  function toggleHammer() {
+    toggleNoteMark("note", (n) => n.isHammerPullOrigin, (n, on) => (n.isHammerPullOrigin = on), stringedOnly);
+  }
+  function togglePalmMute() {
+    toggleNoteMark("note", (n) => n.isPalmMute, (n, on) => (n.isPalmMute = on), stringedOnly);
+  }
+  function toggleVibrato() {
+    const V = alphaTab.model.VibratoType;
+    toggleNoteMark("note", (n) => n.vibrato !== V.None, (n, on) => (n.vibrato = on ? V.Slight : V.None));
+  }
+  // Slide: de entrada (desde abajo/arriba) o de salida (legato, shift, hacia abajo/arriba).
+  function toggleSlide(dir: "in" | "out", type: number) {
+    const key = dir === "in" ? "slideInType" : "slideOutType";
+    toggleNoteMark(
+      "note",
+      (n) => (n[key] as number) === type,
+      (n, on) => ((n as any)[key] = on ? type : 0),
+      stringedOnly,
+    );
+  }
+  // Bend simple: sube `value` cuartos de tono (2 = ½ tono, 4 = 1 tono) y se mantiene.
+  function toggleBend(value: number) {
+    const M = alphaTab.model;
+    toggleNoteMark(
+      "note",
+      (n) => n.hasBend && n.maxBendPoint?.value === value,
+      (n, on) => {
+        n.bendPoints = null;
+        n.maxBendPoint = null;
+        n.bendType = M.BendType.None;
+        if (!on) return;
+        n.addBendPoint(new M.BendPoint(0, 0));
+        n.addBendPoint(new M.BendPoint(M.BendPoint.MaxPosition, value));
+        n.bendType = M.BendType.Bend;
+      },
+      stringedOnly,
+    );
+  }
+  // Calderón sobre el beat (todas las pistas: se guarda en el compás por su posición).
+  function toggleFermata() {
+    const beats = targetBeats();
+    const score = apiRef.current?.score;
+    if (!beats.length || !score) return;
+    const M = alphaTab.model;
+    const mbOf = (b: Beat) => (b as any).voice.bar.masterBar as alphaTab.model.MasterBar;
+    const on = !beats.every((b) => mbOf(b).fermata?.has(b.playbackStart));
+    snapshot();
+    for (const b of beats) {
+      const mb = mbOf(b);
+      const key = b.playbackStart;
+      if (on) {
+        if (mb.fermata?.has(key)) continue;
+        const f = new M.Fermata();
+        f.type = M.FermataType.Medium;
+        mb.addFermata(key, f);
+      } else if (mb.fermata?.has(key)) {
+        const f = mb.fermata.get(key);
+        mb.fermata.delete(key);
+        // Los beats que la llevaban la volverían a registrar al recalcular.
+        for (const t of score.tracks)
+          for (const st of t.staves)
+            for (const v of st.bars[mb.index]?.voices ?? []) for (const x of v.beats) if (x.fermata === f) x.fermata = null;
+      }
+    }
+    updateSelection();
+    refresh(beats[0]);
+  }
+  // Ligadura de expresión (legato) desde la nota señalada hasta la siguiente nota de la
+  // voz; con selección múltiple, de la primera a la última nota seleccionadas. Si ya
+  // empieza una, se quita.
+  function toggleSlur() {
+    const sel = multiBeatsRef.current;
+    const { beat, string } = cursorRef.current;
+    if (!beat) return;
+    let first: Beat | null;
+    let last: Beat | null = null;
+    if (sel.length > 1) {
+      const withNotes = sel.filter((b) => b.notes?.length);
+      first = withNotes[0] ?? null;
+      last = withNotes.length > 1 ? withNotes[withNotes.length - 1] : null;
+    } else first = beat.notes?.length ? beat : null;
+    const from = first ? (first === beat ? noteAt(beat, string) : null) ?? first.notes[0] : null;
+    if (!first || !from) {
+      showToast("Selecciona una nota");
+      return;
+    }
+    if (from.slurDestination) {
+      snapshot();
+      const d = from.slurDestination;
+      from.slurDestination = null;
+      d.slurOrigin = null;
+      d.isSlurDestination = false;
+      updateSelection();
+      refresh(first);
+      return;
+    }
+    if (!last) {
+      for (let b = first.nextBeat; b; b = b.nextBeat) {
+        if (b.notes?.length) {
+          last = b;
+          break;
+        }
+      }
+    }
+    if (!last) {
+      showToast("No hay una nota siguiente que ligar");
+      return;
+    }
+    // Destino: la nota de la misma cuerda o, si no, la de altura más cercana.
+    const pitch = from.isPercussion ? 0 : from.realValue;
+    const to =
+      (from.isStringed ? last.notes.find((n) => n.string === from.string) : null) ??
+      [...last.notes].sort((a, b) => Math.abs(a.realValue - pitch) - Math.abs(b.realValue - pitch))[0];
+    snapshot();
+    if (to.slurOrigin) {
+      to.slurOrigin.slurDestination = null;
+    }
+    from.slurDestination = to;
+    to.slurOrigin = from;
+    to.isSlurDestination = true;
+    updateSelection();
+    refresh(first);
+  }
+
   // ── Texto y acordes por beat ───────────────────────────────────
   // Frase/anotación de texto sobre el beat (beat.text, nativo de AlphaTab).
   function setBeatText(text: string) {
@@ -2049,6 +2845,25 @@ export default function ScoreViewer({
   }
 
   // ── Selección múltiple (operaciones en lote) ───────────────────
+  // ¿Dos beats de la misma voz del mismo pentagrama? (la selección no cruza voces)
+  function sameVoice(a: Beat, b: Beat): boolean {
+    const va = (a as any).voice;
+    const vb = (b as any).voice;
+    return !!va && !!vb && va.index === vb.index && va.bar?.staff === vb.bar?.staff;
+  }
+  // Mayús+←/→: amplía (o reduce) la selección un beat desde el ancla, cruzando compases.
+  function extendSelection(dir: 1 | -1) {
+    const cur = cursorRef.current.beat;
+    if (!cur) return;
+    const anchor = multiBeatsRef.current.length > 1 && dragStartRef.current ? dragStartRef.current : cur;
+    const next = dir > 0 ? cur.nextBeat : cur.previousBeat;
+    if (!next || !sameVoice(anchor, next)) return;
+    dragStartRef.current = anchor;
+    caretStepRef.current = null;
+    cursorRef.current = { beat: next, string: cursorRef.current.string };
+    updateSelection();
+    setSel(next === anchor ? [] : beatsBetween(anchor, next));
+  }
   // Todos los beats del mismo voice entre `a` y `b` (en orden), inclusive.
   function beatsBetween(a: Beat, b: Beat): Beat[] {
     const vi = (a as any).voice?.index ?? 0;
@@ -2072,14 +2887,17 @@ export default function ScoreViewer({
     }
     return res;
   }
+  // Lee la selección del ref: se llama también tras cada render (desde el efecto de
+  // creación, cuyo cierre vería siempre la selección inicial vacía).
   function updateMultiBoxes() {
     const bl = (apiRef.current as any)?.renderer?.boundsLookup;
-    if (!bl || multiBeats.length < 2) {
+    const sel = multiBeatsRef.current;
+    if (!bl || sel.length < 2) {
       setMultiBoxes([]);
       return;
     }
     const boxes: { x: number; y: number; w: number; h: number }[] = [];
-    for (const bt of multiBeats) {
+    for (const bt of sel) {
       const bb = bl.findBeat(bt);
       if (!bb) continue;
       const sb = bb.barBounds.visualBounds;
@@ -2090,7 +2908,8 @@ export default function ScoreViewer({
   }
   // Beats sobre los que actúa una operación: la selección múltiple o, si no, el cursor.
   function targetBeats(): Beat[] {
-    if (multiBeats.length > 1) return multiBeats;
+    const sel = multiBeatsRef.current;
+    if (sel.length > 1) return sel;
     return cursorRef.current.beat ? [cursorRef.current.beat] : [];
   }
   // Aplica `fn` a cada beat objetivo con un único snapshot y un refresh final.
@@ -2113,10 +2932,10 @@ export default function ScoreViewer({
     }
   }
   function transposeSelection(delta: 1 | -1) {
-    if (multiBeats.length > 1) {
+    if (multiBeatsRef.current.length > 1) {
       applyToTargets((b) => b.notes?.forEach((n) => shiftNote(n, delta)));
     } else {
-      changePitch(delta); // comportamiento de nota única (incluye mover caret si vacío)
+      changePitch(delta, true); // nota única, cromático (incluye mover caret si vacío)
     }
   }
   // Tresillo / dinámica en lote (sobre selección múltiple). En single delega en los toggles.
@@ -2181,10 +3000,10 @@ export default function ScoreViewer({
     onPlayPause: playPause,
     onSpeedUp: () => (editMode ? cycleDuration(1) : changeSpeed(speed + SPEED_STEP)),
     onSpeedDown: () => (editMode ? cycleDuration(-1) : changeSpeed(speed - SPEED_STEP)),
-    onArrowLeft: () => (editMode ? moveBeat(-1) : seekBars(-1)),
-    onArrowRight: () => (editMode ? moveBeat(1) : seekBars(1)),
-    onArrowUp: () => editMode && changePitch(1),
-    onArrowDown: () => editMode && changePitch(-1),
+    onArrowLeft: (shift) => (editMode ? (shift ? extendSelection(-1) : moveBeat(-1)) : seekBars(-1)),
+    onArrowRight: (shift) => (editMode ? (shift ? extendSelection(1) : moveBeat(1)) : seekBars(1)),
+    onArrowUp: (shift) => editMode && changePitch(1, shift),
+    onArrowDown: (shift) => editMode && changePitch(-1, shift),
     onHome: () => apiRef.current && (apiRef.current.tickPosition = 0),
     onToggleMetronome: toggleMetronome,
     onToggleLoop: toggleLoop,
@@ -2202,6 +3021,70 @@ export default function ScoreViewer({
       setAnnotModal("lyric");
     },
   });
+
+  // Copiar/cortar/pegar (Ctrl/Cmd+C, X, V) en modo edición. Se atienden los eventos
+  // nativos copy/cut/paste: así se escribe y se lee el portapapeles del sistema sin
+  // pedir permisos (y funciona entre pestañas y proyectos). Si el navegador no los
+  // lanza (sin foco editable en algunos navegadores), un respaldo tras la tecla usa la
+  // API asíncrona o la copia en memoria. Escribiendo en un campo, nada cambia.
+  const clipHandlersRef = useRef({ copy: copySelection, paste: pasteFromText });
+  clipHandlersRef.current = { copy: copySelection, paste: pasteFromText };
+  useEffect(() => {
+    let pending: string | null = null;
+    // Texto seleccionado FUERA de la partitura (p. ej. en un panel): se copia ese texto.
+    const pageText = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.toString().trim()) return false;
+      return !containerRef.current?.contains(sel.anchorNode);
+    };
+    const active = (target: EventTarget | null) =>
+      editModeRef.current && !!apiRef.current?.score && !isTyping(target) && !pageText();
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.repeat) return;
+      const k = e.key.toLowerCase();
+      if ((k !== "c" && k !== "x" && k !== "v") || !active(e.target)) return;
+      pending = k;
+      window.setTimeout(() => {
+        if (pending !== k) return; // ya lo atendió el evento nativo
+        pending = null;
+        const h = clipHandlersRef.current;
+        if (k === "v") {
+          const read = navigator.clipboard?.readText?.();
+          if (read) read.then((t) => h.paste(t), () => h.paste(null));
+          else h.paste(null);
+        } else {
+          const text = h.copy(k === "x");
+          if (text) navigator.clipboard?.writeText?.(text).catch(() => {});
+        }
+      }, 0);
+    };
+    const onCopy = (cut: boolean) => (e: ClipboardEvent) => {
+      if (!active(e.target)) return;
+      pending = null;
+      const text = clipHandlersRef.current.copy(cut);
+      if (!text) return;
+      e.clipboardData?.setData("text/plain", text);
+      e.preventDefault();
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      if (!active(e.target)) return;
+      pending = null;
+      e.preventDefault();
+      clipHandlersRef.current.paste(e.clipboardData?.getData("text/plain") ?? null);
+    };
+    const copy = onCopy(false);
+    const cut = onCopy(true);
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("copy", copy);
+    document.addEventListener("cut", cut);
+    document.addEventListener("paste", onPaste);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("copy", copy);
+      document.removeEventListener("cut", cut);
+      document.removeEventListener("paste", onPaste);
+    };
+  }, []);
 
   // Aplica el conjunto de pistas visibles al render.
   function renderTrackSet(next: Set<number>) {
@@ -2797,7 +3680,7 @@ export default function ScoreViewer({
             <span>
               <b>{multiBeats.length}</b> posiciones seleccionadas
             </span>
-            <button className="text-slate-400 hover:text-accent" onClick={() => setMultiBeats([])}>
+            <button className="text-slate-400 hover:text-accent" onClick={() => setSel([])}>
               limpiar
             </button>
           </p>
@@ -2949,7 +3832,7 @@ export default function ScoreViewer({
           )}
         </div>
         <div className="flex justify-end">
-          <Tooltip wide label="Clic en línea/espacio fija la altura · ↑↓ tono · Enter coloca · Supr quita nota → silencio → quita posición · . puntillo · → añade posición si el compás no está completo, si no pasa/crea compás">
+          <Tooltip wide label="Clic en línea/espacio fija la altura · ↑↓ línea/espacio (Mayús: semitono) · Enter coloca · Supr quita nota → posición; en un compás sin notas, lo borra · Mayús+clic o Mayús+←/→ selecciona (también compases enteros) · Ctrl+C/X/V copia, corta y pega en el cursor · . puntillo · → añade posición si el compás no está completo, si no pasa/crea compás">
             <span className="flex h-5 w-5 cursor-help items-center justify-center rounded-full border border-ink-600 text-[10px] text-slate-500">
               ?
             </span>
@@ -3032,6 +3915,152 @@ export default function ScoreViewer({
               />
             </div>
           </div>
+
+          <div className="mb-2">
+            <ToolLabel>Expresión</ToolLabel>
+            <div className="flex flex-wrap items-center gap-1">
+              <ToolButton
+                title="Ligadura de expresión"
+                desc={
+                  multiBeats.length > 1
+                    ? "Legato de la primera a la última nota de la selección"
+                    : "Legato hasta la nota siguiente (otra vez la quita)"
+                }
+                active={selection.slur}
+                onClick={toggleSlur}
+              >
+                <MusicGlyph name="slur" size={18} />
+              </ToolButton>
+              <ToolButton
+                title="Staccato"
+                desc="Nota corta y separada"
+                active={selection.staccato}
+                onClick={toggleStaccato}
+              >
+                <MusicGlyph name="staccato" size={18} />
+              </ToolButton>
+              <ToolButton
+                title="Acento"
+                desc="Nota acentuada (más fuerte)"
+                active={selection.accent === 1}
+                onClick={() => toggleAccent(alphaTab.model.AccentuationType.Normal)}
+              >
+                <MusicGlyph name="accent" size={18} />
+              </ToolButton>
+              <ToolButton
+                title="Acento fuerte"
+                desc="Marcato: acento más marcado"
+                active={selection.accent === 2}
+                onClick={() => toggleAccent(alphaTab.model.AccentuationType.Heavy)}
+              >
+                <MusicGlyph name="marcato" size={18} />
+              </ToolButton>
+              <ToolButton
+                title="Calderón"
+                desc="Fermata: sostener la posición (en todas las pistas)"
+                active={selection.fermata}
+                onClick={toggleFermata}
+              >
+                <MusicGlyph name="fermata" size={18} />
+              </ToolButton>
+              <ToolButton
+                title="Vibrato"
+                desc="Vibrato ligero en la nota"
+                active={selection.vibrato}
+                onClick={toggleVibrato}
+              >
+                <MusicGlyph name="vibrato" size={18} />
+              </ToolButton>
+            </div>
+          </div>
+
+          {selection.stringed && (
+            <div className="mb-2">
+              <ToolLabel>Técnicas de cuerda</ToolLabel>
+              <div className="flex flex-wrap items-center gap-1">
+                <ToolButton
+                  title="Hammer-on / pull-off"
+                  desc="Ligado a la nota siguiente de la misma cuerda (H o P según suba o baje)"
+                  active={selection.hammer}
+                  onClick={toggleHammer}
+                >
+                  <span className="text-[11px] font-semibold">H/P</span>
+                </ToolButton>
+                <Menu
+                  align="left"
+                  width={220}
+                  trigger={
+                    <Tooltip label="Slide" desc="Deslizamiento de entrada o de salida">
+                      <button
+                        type="button"
+                        aria-label="Slide"
+                        className={`flex h-8 items-center gap-0.5 rounded px-1.5 ${
+                          selection.slideIn || selection.slideOut
+                            ? "bg-accent text-ink-900"
+                            : "bg-ink-700 text-slate-300 hover:bg-ink-600"
+                        }`}
+                      >
+                        <MusicGlyph name="slide" size={18} />
+                        <Icon name="chevronDown" size={12} />
+                      </button>
+                    </Tooltip>
+                  }
+                >
+                  {(close) => (
+                    <div role="menu" aria-label="Slides de la nota">
+                      {SLIDES.map((o) => {
+                        const on = (o.dir === "in" ? selection.slideIn : selection.slideOut) === o.value;
+                        return (
+                          <button
+                            key={o.label}
+                            type="button"
+                            role="menuitemcheckbox"
+                            aria-checked={on}
+                            onClick={() => {
+                              toggleSlide(o.dir, o.value);
+                              close();
+                            }}
+                            className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-slate-200 hover:bg-ink-700"
+                          >
+                            <span className={`flex h-4 w-4 items-center justify-center ${on ? "text-accent" : "text-transparent"}`}>
+                              <Icon name="check" size={14} />
+                            </span>
+                            {o.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </Menu>
+                <ToolButton
+                  title="Palm mute"
+                  desc="Apagado con la palma (P.M.)"
+                  active={selection.palmMute}
+                  onClick={togglePalmMute}
+                >
+                  <span className="text-[11px] font-semibold">P.M.</span>
+                </ToolButton>
+                <ToolButton
+                  title="Bend ½"
+                  desc="Estira la cuerda medio tono"
+                  active={selection.bend === 2}
+                  onClick={() => toggleBend(2)}
+                >
+                  <MusicGlyph name="bend" size={16} />
+                  <span className="text-[10px] font-semibold">½</span>
+                </ToolButton>
+                <ToolButton
+                  title="Bend 1"
+                  desc="Estira la cuerda un tono (full)"
+                  active={selection.bend === 4}
+                  onClick={() => toggleBend(4)}
+                >
+                  <MusicGlyph name="bend" size={16} />
+                  <span className="text-[10px] font-semibold">1</span>
+                </ToolButton>
+              </div>
+            </div>
+          )}
 
           <div className="mb-2">
             <ToolLabel>Estructura</ToolLabel>
@@ -3130,6 +4159,41 @@ export default function ScoreViewer({
                   </div>
                 )}
               </Menu>
+              <Tooltip
+                label="Tempo"
+                desc="Pulsaciones por minuto (negra) desde este compás. Enter o salir del campo lo aplica."
+              >
+                <span
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 ${
+                    selection.tempoHere ? "bg-accent/20" : "bg-ink-700"
+                  }`}
+                >
+                  <MusicGlyph name="quarter" size={16} className="text-slate-400" />
+                  <span className="text-xs text-slate-500">=</span>
+                  <input
+                    key={`${selection.bar}-${selection.tempo}`}
+                    type="number"
+                    min={20}
+                    max={400}
+                    aria-label="Tempo (BPM)"
+                    defaultValue={selection.tempo}
+                    onBlur={(e) => {
+                      const v = e.target.value.trim();
+                      if (v && Number(v) > 0) setTempo(Number(v));
+                      else e.target.value = String(selection.tempo); // vacío: se deja como estaba
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                    }}
+                    className="w-12 rounded bg-ink-800 px-1 py-0.5 text-center text-xs text-slate-200"
+                  />
+                </span>
+              </Tooltip>
+              {selection.tempoHere && selection.bar !== 1 && (
+                <ToolButton title="Quitar cambio de tempo" desc="Este compás sigue el tempo anterior" onClick={removeTempo}>
+                  <Icon name="undo" size={15} />
+                </ToolButton>
+              )}
             </div>
           </div>
 
@@ -4602,6 +5666,19 @@ export default function ScoreViewer({
           );
         })()}
       </Modal>
+
+      {/* Aviso breve (borrado, copiar/pegar…): no bloquea ni roba el foco. */}
+      {toast && (
+        <div
+          key={toast.id}
+          role="status"
+          aria-live="polite"
+          data-testid="editor-toast"
+          className="pointer-events-none fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-md bg-ink-700 px-3 py-2 text-sm text-slate-100 shadow-lg ring-1 ring-ink-500"
+        >
+          {toast.text}
+        </div>
+      )}
     </div>
   );
 }

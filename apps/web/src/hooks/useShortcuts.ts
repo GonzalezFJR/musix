@@ -4,10 +4,11 @@ export interface ShortcutHandlers {
   onPlayPause?: () => void;
   onSpeedUp?: () => void;
   onSpeedDown?: () => void;
-  onArrowLeft?: () => void;
-  onArrowRight?: () => void;
-  onArrowUp?: () => void;
-  onArrowDown?: () => void;
+  // `shift`: con Mayús (ampliar selección / cambio cromático).
+  onArrowLeft?: (shift: boolean) => void;
+  onArrowRight?: (shift: boolean) => void;
+  onArrowUp?: (shift: boolean) => void;
+  onArrowDown?: (shift: boolean) => void;
   onHome?: () => void;
   onToggleMetronome?: () => void;
   onToggleLoop?: () => void;
@@ -22,7 +23,7 @@ export interface ShortcutHandlers {
   onSave?: () => void;
 }
 
-function isTyping(el: EventTarget | null): boolean {
+export function isTyping(el: EventTarget | null): boolean {
   const node = el as HTMLElement | null;
   if (!node) return false;
   const tag = node.tagName;
@@ -80,19 +81,19 @@ export function useShortcuts(handlers: ShortcutHandlers) {
           break;
         case "ArrowRight":
           e.preventDefault();
-          h.onArrowRight?.();
+          h.onArrowRight?.(e.shiftKey);
           break;
         case "ArrowLeft":
           e.preventDefault();
-          h.onArrowLeft?.();
+          h.onArrowLeft?.(e.shiftKey);
           break;
         case "ArrowUp":
           e.preventDefault();
-          h.onArrowUp?.();
+          h.onArrowUp?.(e.shiftKey);
           break;
         case "ArrowDown":
           e.preventDefault();
-          h.onArrowDown?.();
+          h.onArrowDown?.(e.shiftKey);
           break;
         case "Home":
           e.preventDefault();
