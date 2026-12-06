@@ -238,7 +238,7 @@ De [ROADMAP-DEV.md](ROADMAP-DEV.md):
   términos de uso y obligaba a Musix a pagar o intermediar la inferencia.
 - Manifiesto de tools (JSON Schema por operación): se hace en M1/M3, es la misma pieza.
 - Engines con GPU y decisión de broker para la cola: sin cambios, diferidos.
-- Confirmar una ejecución real de Basic Pitch (instalación frágil en Python 3.12).
+- ~~Confirmar una ejecución real de Basic Pitch~~: hecho en M4 (ONNX, en producción).
 
 De `PLAN.md` (local):
 - Probar a mano lo marcado como "pendiente de probar por el usuario".
@@ -432,7 +432,7 @@ Cada fase se despliega y se usa antes de empezar la siguiente.
   409), historial, papelera y purga, con un proyecto de prueba ya borrado.
 - [ ] Pendiente para darla por cerrada: repetirlo con un cliente real (Claude.ai/ChatGPT).
 
-**M4 — Ficheros y audio** — **hecha en `dev` el 6 dic 2026, sin desplegar**. Detalle en
+**M4 — Ficheros y audio** — **hecha y desplegada el 6 dic 2026**. Detalle en
 [MCP.md](MCP.md#ficheros).
 - [x] Importación (`create_upload_link` con página de subida en `/upload/<token>`,
       `import_from_url` con protección SSRF) y exportación (`export_project`: GP,
@@ -446,6 +446,13 @@ Cada fase se despliega y se usa antes de empezar la siguiente.
 - [x] Basic Pitch (transcripción, ONNX, sin TensorFlow) en la imagen de producción.
 - Hecho cuando: "transcribe este mp3 y conviértelo en proyecto" funciona de principio a
   fin desde un cliente MCP.
+- En producción, con el cliente oficial del SDK contra `https://mu6.es/mcp`: subida de un
+  GP por enlace a través de la EC2, exportación, transcripción de un MP3 (16 s) y render
+  MP3 (22 s), con todo lo de prueba borrado después.
+- El bucket no tenía `soundbanks/` (el render MP3 nunca había funcionado en producción):
+  subidos los 701 ficheros (757 MB). La sincronización al arrancar bloqueaba la API
+  varios minutos con el volumen vacío; ahora va en segundo plano.
+- [ ] Pendiente para darla por cerrada: repetirlo con un cliente real (Claude.ai/ChatGPT).
 
 **M5 — Apertura y extras**
 - [ ] Abrir a `standard` por scopes (lectura → escritura), según uso y coste observados.

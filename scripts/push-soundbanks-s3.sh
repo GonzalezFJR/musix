@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 BUCKET="${S3_BUCKET_NAME:?Define S3_BUCKET_NAME}"
 PREFIX="${SOUNDBANKS_S3_PREFIX:-soundbanks}"
 SRC="${SOUNDBANKS_DIR:-./soundbanks}"
-REGION="${AWS_REGION:-eu-west-1}"
+REGION="${AWS_REGION:-us-east-1}"  # región del bucket mu6
 
 echo "▶ Subiendo $SRC → s3://$BUCKET/$PREFIX/ (región $REGION)…"
 aws s3 sync "$SRC" "s3://$BUCKET/$PREFIX" --region "$REGION" --exclude ".git*"
