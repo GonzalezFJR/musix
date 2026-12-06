@@ -164,10 +164,10 @@ propietario). "Fase" indica dónde encaja lo pendiente (M1–M5 = fases del MCP,
 | S9 | Un `state` de OAuth valía como token de sesión | `security.py` | hecho |
 | S10 | HTML sin escapar en el correo de contacto | `routers/contact.py` | hecho |
 | S11 | Sesión: JWT de 7 días en `localStorage`, sin revocación (ni al cambiar contraseña ni al degradar un rol) | `security.py`, `lib/api.ts` | **hecho** (M2): `session_version` por usuario dentro del JWT. Se invalidan todas al restablecer la contraseña, al cambiar el rol, desde Ajustes ("cerrar sesión en los demás dispositivos") o desde el panel de admin. El JWT sigue en `localStorage` y dura 7 días |
-| S12 | Tokens de reseteo de contraseña guardados en claro (son la clave del item) | `db/*` | pendiente — guardar el hash, como las invitaciones |
-| S13 | `forgot-password` y contacto solo tienen captcha, sin límite por IP/email | `routers/auth.py`, `contact.py` | pendiente |
-| S14 | El `state` de Google no está ligado al navegador (sin cookie/nonce): CSRF de login posible | `routers/auth.py` | pendiente |
-| S15 | Subidas leídas enteras en memoria y sin límite propio (`/projects/{id}/file`, MIDI); hoy solo las acota el edge (25 MB) | `routers/projects.py` | pendiente |
+| S12 | Tokens de reseteo de contraseña guardados en claro (son la clave del item) | `db/*` | **hecho** (M4): se guarda el sha256; el enlace sigue igual |
+| S13 | `forgot-password` y contacto solo tienen captcha, sin límite por IP/email | `routers/auth.py`, `contact.py` | **hecho**: 3 por email y 10 por IP a la hora; contacto, 5 por IP a la hora |
+| S14 | El `state` de Google no está ligado al navegador (sin cookie/nonce): CSRF de login posible | `routers/auth.py` | **hecho**: nonce en cookie `HttpOnly`/`SameSite=Lax` cuyo hash va en el `state` |
+| S15 | Subidas leídas enteras en memoria y sin límite propio (`/projects/{id}/file`, MIDI); hoy solo las acota el edge (25 MB) | `routers/projects.py` | **hecho**: tope global de 110 MB por petición (middleware) y lectura por trozos con tope propio en cada subida |
 | S16 | Los contenedores corren como root | `apps/api/Dockerfile` | pendiente (ojo a los permisos de los volúmenes existentes) |
 | S17 | No hay registro de auditoría de acciones de admin (cambios de rol, borrados, invitaciones) | `app/audit.py` | **hecho** (M2): roles, borrados, invitaciones, cierres de sesión, tokens y conexiones OAuth; se ve en el panel de admin y se guarda un año |
 | S18 | Sin borrado de cuenta por el propio usuario ni exportación de sus datos | — | decidir (RGPD si se abre a terceros) |
@@ -194,15 +194,15 @@ propietario). "Fase" indica dónde encaja lo pendiente (M1–M5 = fases del MCP,
 | O3 | Producción sin worker de audio | `docker-compose.prod.yml` | hecho |
 | O4 | Sin tests ni CI | `apps/api/tests`, `.github/workflows` | hecho |
 | O5 | Dos Dockerfiles que divergían | `apps/api/Dockerfile` | hecho |
-| O6 | El borde corta las subidas en 25 MB y la API acepta 100 MB de audio | nginx de la EC2 | pendiente — subir `client_max_body_size` solo en `/api/audio/`, o bajar el límite de la API |
+| O6 | El borde corta las subidas en 25 MB y la API acepta 100 MB de audio | nginx de la EC2 | pendiente — subir `client_max_body_size` solo en `/api/audio/`, o bajar el límite de la API. Las subidas del MCP ya se ajustan a 25 MB |
 | O7 | `POST /api/audio/jobs/{id}/run` ejecuta el engine dentro del proceso de la API | `routers/audio.py` | pendiente — quitarlo de producción (hoy solo admins) |
-| O8 | Sin monitorización ni alertas (caída del sitio, disco de minibox, errores 5xx) | — | pendiente — al menos un chequeo externo de `/api/health` |
-| O9 | El despliegue construye en minibox (lento por WiFi) y no hay vuelta atrás rápida | `scripts/deploy.sh` | pendiente — etiquetar la imagen anterior antes de construir y documentar el rollback |
+| O8 | Sin monitorización ni alertas (caída del sitio, disco de minibox, errores 5xx) | `.github/workflows/uptime.yml` | **hecho**: GitHub comprueba web, API y MCP cada 15 min y avisa por email si falla; `/api/health` dice `degraded` con menos de 2 GB o del 5 % de disco. Sin alertas de 5xx todavía |
+| O9 | El despliegue construye en minibox (lento por WiFi) y no hay vuelta atrás rápida | `scripts/deploy.sh` | **hecho**: las imágenes en marcha se etiquetan `:previous` antes de construir y `./scripts/deploy.sh --rollback` vuelve a ellas en un minuto; se limpian las capas huérfanas tras cada despliegue. El build sigue siendo en minibox |
 | O10 | Sin conexión a minibox desde la máquina de desarrollo (ni `minibox.local` ni la IP de tailscale) | red / tailscale | pendiente — comprobar que tailscale está activo en ambas máquinas |
-| O11 | La imagen de la web usa `npm install` sin lockfile: builds no reproducibles | `apps/web/Dockerfile` | pendiente — copiar `package-lock.json` y usar `npm ci` |
+| O11 | La imagen de la web usa `npm install` sin lockfile: builds no reproducibles | `apps/web/Dockerfile` | **hecho**: `npm ci`. El lockfile apuntaba al AlphaTab del registro y no al fork: la CI compilaba la web con AlphaTab original. Corregido, y `build-alphatab-fork.sh` actualiza los locks |
 | O12 | `aws_region` por defecto `eu-west-1`, producción en `us-east-1` | `config.py` | pendiente (inofensivo mientras `.env` lo fije) |
-| O13 | El worker sondea la cola cada 2 s aunque no haya nada | `audio/worker.py` | pendiente — espera creciente en reposo |
-| O14 | Los eventos de login no guardan la IP en DynamoDB | `db/dynamo.py` | pendiente |
+| O13 | El worker sondea la cola cada 2 s aunque no haya nada | `audio/worker.py` | **hecho**: de 2 s a 15 s en reposo |
+| O14 | Los eventos de login no guardan la IP en DynamoDB | `db/dynamo.py` | **hecho** (también en el login con Google) |
 
 ### 4.4 Eficiencia
 
@@ -432,10 +432,18 @@ Cada fase se despliega y se usa antes de empezar la siguiente.
   409), historial, papelera y purga, con un proyecto de prueba ya borrado.
 - [ ] Pendiente para darla por cerrada: repetirlo con un cliente real (Claude.ai/ChatGPT).
 
-**M4 — Ficheros y audio**
-- [ ] Importación (`create_upload_link`, `import_from_url`) y exportación con enlace firmado.
-- [ ] Tools de audio sobre la cola existente, con cuotas.
-- [ ] Render MP3 como trabajo asíncrono (hoy es una petición síncrona de hasta 240 s).
+**M4 — Ficheros y audio** — **hecha en `dev` el 6 dic 2026, sin desplegar**. Detalle en
+[MCP.md](MCP.md#ficheros).
+- [x] Importación (`create_upload_link` con página de subida en `/upload/<token>`,
+      `import_from_url` con protección SSRF) y exportación (`export_project`: GP,
+      MuseScore, MIDI, alphaTex, mu6) con enlaces firmados de una hora.
+- [x] Tools de audio sobre la cola existente (`list_audio_engines`, `start_audio_job`,
+      `get_audio_job` con espera, `list_audio_jobs`, `audio_job_to_project`), permiso
+      `audio:run` solo para roles experimentales, y cuotas (3 a la vez, 30 al día) también
+      en el Audio Lab de la web.
+- [x] Render MP3 como trabajo del worker (`render_audio`, `list_render_instruments`). La
+      web sigue usando el endpoint síncrono.
+- [x] Basic Pitch (transcripción, ONNX, sin TensorFlow) en la imagen de producción.
 - Hecho cuando: "transcribe este mp3 y conviértelo en proyecto" funciona de principio a
   fin desde un cliente MCP.
 
@@ -462,7 +470,7 @@ Cada fase se despliega y se usa antes de empezar la siguiente.
 | Decisión | Recomendación |
 |---|---|
 | ¿Cuándo se abre el MCP a `standard`? | Lectura al terminar M2; escritura al terminar M3 (con versiones). Audio y render, solo admins mientras minibox sea CPU |
-| ¿Separación y transcripción en producción? | No de momento: arrastran varios GB (torch) y horas de CPU. Reconsiderar con GPU o con un worker fuera de minibox |
+| ¿Separación y transcripción en producción? | Transcripción sí desde M4: Basic Pitch con ONNX pesa ~60 MB y tarda segundos. Separación no: arrastra varios GB (torch) y horas de CPU; reconsiderar con GPU o con un worker fuera de minibox |
 | ¿Qué hacer con el rol `pro`? | Mantenerlo reservado hasta que haya algo que cobrar (audio, cuotas mayores) |
 | ¿Sesión web más corta (S11)? | Sí, junto con M2: el mismo mecanismo de refresh sirve para la web |
 | ¿Comprimir el `.mu6` (E3)? | Hecho en el almacenamiento (M3). Queda comprimir la subida desde el navegador |

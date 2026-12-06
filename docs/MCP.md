@@ -4,9 +4,9 @@ Musix expone un servidor [MCP](https://modelcontextprotocol.io) para que un clie
 (Claude Code y otros compatibles) trabaje con los proyectos de un usuario. Musix no hace
 inferencia: el modelo lo pone el cliente; aquí solo hay herramientas.
 
-- **Estado:** fases M1 (lectura), M2 (OAuth) y M3 (escritura con historial), solo
-  administradores. Se entra con OAuth (conectores de Claude, ChatGPT…) o con un token
-  personal. El plan completo (ficheros, audio) está en
+- **Estado:** fases M1 (lectura), M2 (OAuth), M3 (escritura con historial) y M4
+  (ficheros y audio), solo administradores. Se entra con OAuth (conectores de Claude,
+  ChatGPT…) o con un token personal. El plan está en
   [PLAN-MEJORAS-Y-MCP.md](PLAN-MEJORAS-Y-MCP.md), sección 6.
 - **Endpoint:** `https://mu6.es/mcp` (Streamable HTTP, sin estado, respuestas JSON).
 - **Código:** [`apps/api/app/mcp_server.py`](../apps/api/app/mcp_server.py) (servidor y
@@ -16,7 +16,13 @@ inferencia: el modelo lo pone el cliente; aquí solo hay herramientas.
   [`services/score_store.py`](../apps/api/app/services/score_store.py) (guardado
   condicional e historial) y, en el sidecar,
   [`read.mjs`](../apps/score-engine/src/read.mjs) (lectura por rangos) y
-  [`write.mjs`](../apps/score-engine/src/write.mjs) (escritura por rangos).
+  [`write.mjs`](../apps/score-engine/src/write.mjs) (escritura por rangos). Ficheros y
+  audio (M4): [`mcp_files.py`](../apps/api/app/mcp_files.py),
+  [`services/transfer.py`](../apps/api/app/services/transfer.py) (enlaces firmados),
+  [`services/importer.py`](../apps/api/app/services/importer.py),
+  [`services/audio_jobs.py`](../apps/api/app/services/audio_jobs.py),
+  [`services/fetch.py`](../apps/api/app/services/fetch.py) (descargas de URL) y
+  [`transfer.mjs`](../apps/score-engine/src/transfer.mjs) (importar/exportar).
 
 ## Conectar un cliente
 
@@ -39,7 +45,8 @@ Las aplicaciones autorizadas aparecen en **Ajustes → Aplicaciones conectadas**
 Para scripts, o clientes sin OAuth:
 
 1. En la web, **Ajustes → Conexión MCP**: pon un nombre, elige la caducidad, decide si
-   puede editar (*Permitir que edite*; si no, solo lee) y pulsa *Crear token*. El token
+   puede editar (*Permitir que edite*; si no, solo lee) y, si tu rol lo permite, si puede
+   lanzar trabajos de audio (*Trabajos de audio*), y pulsa *Crear token*. El token
    (`mu6_pat_…`) se muestra una sola vez.
 2. En Claude Code:
    ```bash
@@ -123,6 +130,27 @@ Todas solo ven los proyectos de quien llama. Los índices de pista y compás emp
 | `apply_score_ops(project_id, ops, expected_etag)` | Lote atómico de operaciones de la Score API (pistas, compases, notas…) |
 | `restore_version(project_id, version_id, expected_etag?)` | Vuelve a una versión del historial |
 
+**Ficheros** (importar, `projects:write`; exportar y consultar, `projects:read`):
+
+| Herramienta | Qué hace |
+|---|---|
+| `create_upload_link(kind, title?, folder_id?, engine?, params?)` | Enlace de un solo uso para subir un fichero (ver [Ficheros](#ficheros)). `kind: "audio"` exige `audio:run` y un `engine` |
+| `get_upload(upload_id)` | Estado de la subida: `pending` (con `error` si falló el último intento), `done` con el proyecto o el trabajo creado, o `expired` |
+| `import_from_url(url, title?, folder_id?)` | Descarga una partitura de una URL https pública y crea el proyecto |
+| `export_project(project_id, format)` | Enlace de descarga: `gp`, `musescore` (.mscz), `midi`, `alphatex` o `mu6` |
+
+**Audio** (`audio:run`, solo roles experimentales):
+
+| Herramienta | Qué hace |
+|---|---|
+| `list_audio_engines()` | Engines instalados (transcripción, análisis, separación) con sus parámetros y las cuotas |
+| `start_audio_job(engine, youtube_url? \| audio_url? \| from_job_id?, params?)` | Lanza un trabajo sobre un enlace de YouTube, un audio en una URL https o el audio de un trabajo anterior |
+| `get_audio_job(job_id, wait_seconds?)` | Estado y resultado; `wait_seconds` (≤ 50) espera a que acabe. Las salidas llevan enlace de descarga |
+| `list_audio_jobs(limit?)` | Trabajos del usuario, del más reciente al más antiguo |
+| `audio_job_to_project(job_id, title?, folder_id?)` | Convierte el MIDI de una transcripción en un proyecto (exige además `projects:write`) |
+| `list_render_instruments(query?, limit?)` | Instrumentos SFZ disponibles para el render |
+| `render_audio(project_id, tracks?, bitrate?, instruments?)` | MP3 de la partitura tal como está, como trabajo en segundo plano |
+
 `read_bars` devuelve una línea de cabecera JSON y, tras una línea en blanco, la música
 en [alphaTex](https://alphatab.net/docs/alphatex/introduction):
 
@@ -189,6 +217,44 @@ herramienta). Devuelve el resultado de cada una, el `etag` nuevo, los rangos toc
 extracto en alphaTex de esos compases; si el lote cambia la estructura (añade o quita
 compases o pistas), sin extracto porque los índices se mueven.
 
+## Ficheros
+
+Por el chat solo viaja texto, así que los ficheros van por **enlaces firmados** de vida
+corta (`TRANSFER_LINK_MINUTES`, 60). Son JWT con la clave del servidor: no hay tabla
+nueva, y el enlace es la credencial (no hace falta sesión), aunque en cada uso se
+comprueba que el usuario siga existiendo y conserve el acceso.
+
+- **Subir:** `create_upload_link` devuelve `page_url`, una página de Musix
+  (`/upload/<token>`) donde el usuario suelta el fichero, y `upload_url` para clientes con
+  terminal (`curl -F "file=@cancion.gp" <upload_url>`, o `curl -T` con `?filename=`). Lo
+  que llega se procesa al momento: una partitura (GP3-8, GPX, MusicXML, Capella,
+  MuseScore, alphaTex, MIDI o `.mu6`) se convierte en proyecto con su fichero original
+  adjunto; un audio se encola para el engine indicado. Si el fichero no sirve, el enlace
+  sigue valiendo para probar con otro; cuando sale bien, ya no se puede reutilizar.
+  Máximos: 20 MB las partituras y 25 MB el audio (lo que deja pasar el nginx de la EC2).
+- **Importar de una URL:** solo `https`, y el servidor resuelve el nombre y exige que
+  todas sus IP sean públicas antes de conectar (y conecta a esa IP): nada de LAN,
+  tailscale, metadatos de nube ni localhost. Máximo `FETCH_MAX_MB` (25) y 30 s.
+- **Exportar:** el enlace genera el fichero al abrirse, con la partitura de ese momento.
+  GP y MuseScore los escribe AlphaTab (los mismos exportadores que la web); `mu6` es el
+  formato propio, sin pérdidas.
+
+## Audio
+
+Los trabajos los ejecuta el `audio-worker` (el mismo que el Audio Lab de la web), así
+que van en segundo plano: se arrancan y se consulta su estado. Cuotas por usuario:
+`AUDIO_JOBS_ACTIVE` (3) a la vez y `AUDIO_JOBS_PER_DAY` (30) en 24 horas, también para
+el Audio Lab de la web.
+
+- **Transcribir** una grabación: `create_upload_link(kind="audio", engine="basic-pitch")`
+  (o `start_audio_job` con YouTube o una URL), `get_audio_job(…, wait_seconds=50)` y
+  `audio_job_to_project`. Basic Pitch es polifónico y genérico: el resultado es un punto
+  de partida que conviene repasar (y que el propio asistente puede limpiar con
+  `read_bars`/`write_bars`).
+- **Render MP3:** `render_audio` guarda una copia de la partitura al encargarlo y el
+  worker genera un MIDI por pista (sidecar), los sintetiza (FluidSynth con General MIDI,
+  o sfizz con el instrumento SFZ que se indique por pista) y los mezcla con ffmpeg.
+
 ## Papelera
 
 Borrar un proyecto (desde la web o con `delete_project`) lo manda a la papelera:
@@ -203,7 +269,7 @@ Nunca se devuelve una partitura entera. Medido con una partitura real de 216 com
 
 | Operación | Tamaño | Tiempo |
 |---|---|---|
-| Catálogo de herramientas (14) | ~3.300 tokens | — |
+| Catálogo de herramientas (25) | ~5.600 tokens | — |
 | `get_score_overview` | ~580 tokens | 0,5 s |
 | `read_bars`, 16 compases de una pista | ~700 tokens | 0,9 s |
 | Leer la partitura completa (13 llamadas) | ~48.000 tokens en total; la mayor respuesta, ~4.800 | <1 s cada una |
@@ -238,9 +304,11 @@ curl -s https://mu6.es/mcp \
 
 Los tests están en [`apps/api/tests/test_mcp.py`](../apps/api/tests/test_mcp.py),
 [`test_mcp_write.py`](../apps/api/tests/test_mcp_write.py),
+[`test_mcp_files.py`](../apps/api/tests/test_mcp_files.py),
 [`test_history.py`](../apps/api/tests/test_history.py) y
-[`test_oauth.py`](../apps/api/tests/test_oauth.py), y el autotest de la lectura y la
-escritura por rangos en `apps/score-engine` (`npm run selftest`).
+[`test_oauth.py`](../apps/api/tests/test_oauth.py), y el autotest de la lectura, la
+escritura por rangos y la importación/exportación en `apps/score-engine`
+(`npm run selftest`).
 
 ## Notas de implementación
 
@@ -253,6 +321,8 @@ escritura por rangos en `apps/score-engine` (`npm run selftest`).
   numeran pistas y compases desde 1, como el editor: las lee el usuario.
 - El SDK anunciaría en los metadatos del recurso solo los scopes obligatorios
   (`projects:read`), y los clientes OAuth piden lo que se anuncia: por eso esa ruta la
-  sirve Musix con los dos scopes.
+  sirve Musix con todos. Al autorizar se conceden solo los que el rol del usuario
+  permite (`audio:run`, solo roles experimentales), y en cada llamada se vuelve a
+  comprobar el rol.
 - Cada escritura arranca un proceso Node para el sidecar (~0,2 s de arranque). Con los
   tiempos medidos no compensa un proceso persistente (E5 del plan).

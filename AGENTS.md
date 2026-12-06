@@ -54,6 +54,17 @@ Navegador ──HTTPS──> EC2 (nginx + certbot)  ──tailscale──>  mini
 > Atajo: los pasos 3–5 están en `scripts/deploy.sh`. Desde minibox:
 > `cd ~/musix && ./scripts/deploy.sh`.
 
+**Vuelta atrás:** antes de construir, `deploy.sh` etiqueta las imágenes en marcha como
+`musix-api:previous` y `musix-web:previous`. Si lo nuevo falla:
+`cd ~/musix && ./scripts/deploy.sh --rollback` (un minuto, sin construir ni tocar la red).
+No deshace el `git pull`: revierte después el commit en `main` para que el siguiente
+despliegue no vuelva a traer el fallo.
+
+**Vigilancia:** `.github/workflows/uptime.yml` comprueba cada 15 minutos la web, la API y
+el MCP y falla si algo no responde o si `/api/health` dice `degraded` (queda poco disco en
+minibox). GitHub avisa por email de las ejecuciones fallidas a quien editó el workflow
+por última vez.
+
 ## Smoke tests post-deploy
 
 Desde minibox (local al stack):
@@ -93,7 +104,9 @@ Logs: `docker compose -f docker-compose.prod.yml logs -f api`
 - **Roles**: `admin`, `standard` (por defecto), `pro` (reservado; hoy = `standard`). Los
   roles antiguos `free`/`invited` se leen como `standard`.
 - **Funciones experimentales** = todo lo que ejecuta trabajo en el backend: render MP3 e
-  instrumentos SFZ, Audio Lab, Score API y MIDI→proyecto. Solo `EXPERIMENTAL_ROLES`
+  instrumentos SFZ, Audio Lab, Score API y MIDI→proyecto (y, en el MCP, el permiso
+  `audio:run`). Trabajos de audio por usuario: `AUDIO_JOBS_ACTIVE` (3) a la vez y
+  `AUDIO_JOBS_PER_DAY` (30) al día. Solo `EXPERIMENTAL_ROLES`
   (por defecto `admin`). El resto de cuentas —y quien entra sin cuenta en `/try`— usa
   solo lo que corre en el navegador; las cuentas además guardan proyectos y carpetas.
 - **Servidor MCP** (`https://mu6.es/mcp`, ver `docs/MCP.md`): clientes de IA que leen y
@@ -102,6 +115,9 @@ Logs: `docker compose -f docker-compose.prod.yml logs -f api`
   autorización; el consentimiento está en `/oauth/authorize`) o con un **token personal**
   creado en *Ajustes → Conexión MCP*. `PUBLIC_BASE_URL` es el `issuer` de OAuth: si
   cambia, los clientes conectados tendrán que reconectarse.
+  Los ficheros entran y salen por enlaces firmados de una hora (página pública
+  `/upload/<token>` y `/api/uploads/…`, `/api/downloads/…`); el audio y el render los
+  ejecuta el `audio-worker`.
   Solo `MCP_ROLES` (por defecto `admin`); `MCP_ENABLED=false` lo apaga. Lo sirve el
   propio contenedor `api`; Caddy le enruta `/mcp` y `/.well-known/oauth-*`. El nginx de
   la EC2 debe dejar pasar esas rutas a minibox igual que `/api`.
@@ -166,7 +182,8 @@ minibox sale por WiFi y la **descarga grande desde GitHub por HTTPS es lenta/ine
   última.
 - Engines de audio por build-arg (en `.env` o en el entorno al construir):
   `INSTALL_AUDIO_ANALYSIS` (por defecto `true`: librosa, essentia, yt-dlp),
-  `INSTALL_SEPARATION` y `INSTALL_TRANSCRIPTION` (por defecto `false`: pesados, torch).
+  `INSTALL_TRANSCRIPTION` (en producción `true`: Basic Pitch con ONNX, ~60 MB) e
+  `INSTALL_SEPARATION` (por defecto `false`: demucs arrastra torch, varios GB).
 
 ### AWS
 - Tabla y bucket ya existen. Para (re)crear o validar conectividad e índices:
