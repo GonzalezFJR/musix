@@ -1,6 +1,6 @@
 # Plan: ampliar el editor de µ6
 
-Estado: **aprobado (6 dic 2026)**. E0 (base) hecho; P1–P4 en curso en paralelo.
+Estado: **aprobado (6 dic 2026)**. E0, P1–P4 y la integración E6 hechos (6 dic 2026); ver la sección 8.
 Decisiones: panel con **pestañas**; las pistas con candado **admiten anotaciones**
 (acordes, textos, letra, secciones); las **voces 1–4 van después**.
 
@@ -198,11 +198,11 @@ distinguir con fiabilidad cae al menú del compás.
 | Paquete | Carpeta | Qué |
 |---|---|---|
 | **E0 Base** ✅ | `editor/` | Contratos (`types.ts`), registro y menús (`registry.ts`), `ContextMenu`, paleta Ctrl+K, hit-testing, panel con pestañas, acciones existentes (`editor/core/`), candado central. |
-| **P1 Pista** | `editor/track/` | Añadir pista vacía (con instrumento), duplicar, eliminar, mover arriba/abajo (con `svc.tracksChanged`); afinación y cejilla de pistas de cuerda (presets de `instruments/stringLogic/tunings.ts`, opción de conservar alturas recalculando trastes); qué se ve (pentagrama, tablatura, barras); sección «Pista» del panel; menú del nombre de pista. |
-| **P2 Compás** | `editor/bar/` | Doble barra, compás libre, anacrusa, forzar salto de línea, completar con silencios / recortar, marca de símil, multisilencio (opción de vista); clave, armadura, métrica, tempo, repeticiones, vueltas y saltos en el menú del compás; secciones de la pestaña «Compás». |
-| **P3 Nota y efectos** | `editor/note/` | Alteraciones y enarmonía, doble puntillo, 1/64, ppp y fff, tenuto, staccatissimo, nota fantasma, adornos, trino, trémolo, octava (8va…), dejar sonar, nota muerta, armónicos, rasgueo/arpegio, golpe de púa, pedal, digitación izq./der., tresillos genéricos (3, 5, 6, 7, 9); secciones de la pestaña «Nota», contextuales según el instrumento. |
-| **P4 Canción y reproducción** | `editor/song/` | Metadatos (título, subtítulo, artista, álbum, letra/música de, copyright) en la pestaña «Canción» y en el clic derecho del título; conteo de entrada; ir al compás N; oír la nota al editar; entrenador de velocidad en bucle. |
-| **E6 Integración** (yo) | — | Atajos de teclado nuevos, repaso visual, pruebas de punta a punta, docs. |
+| **P1 Pista** ✅ | `editor/track/` | Añadir pista vacía (con instrumento), duplicar, eliminar, mover arriba/abajo (con `svc.tracksChanged`); afinación y cejilla de pistas de cuerda (presets de `instruments/stringLogic/tunings.ts`, opción de conservar alturas recalculando trastes); qué se ve (pentagrama, tablatura, barras); sección «Pista» del panel; menú del nombre de pista. |
+| **P2 Compás** ✅ | `editor/bar/` | Doble barra, compás libre, anacrusa, forzar salto de línea, completar con silencios / recortar, marca de símil, multisilencio (opción de vista); clave, armadura, métrica, tempo, repeticiones, vueltas y saltos en el menú del compás; secciones de la pestaña «Compás». |
+| **P3 Nota y efectos** ✅ | `editor/note/` | Alteraciones y enarmonía, doble puntillo, 1/64, ppp y fff, tenuto, staccatissimo, nota fantasma, adornos, trino, trémolo, octava (8va…), dejar sonar, nota muerta, armónicos, rasgueo/arpegio, golpe de púa, pedal, digitación izq./der., tresillos genéricos (3, 5, 6, 7, 9); secciones de la pestaña «Nota», contextuales según el instrumento. |
+| **P4 Canción y reproducción** ✅ | `editor/song/` | Metadatos (título, subtítulo, artista, álbum, letra/música de, copyright) en la pestaña «Canción» y en el clic derecho del título; conteo de entrada; ir al compás N; oír la nota al editar; entrenador de velocidad en bucle. |
+| **E6 Integración** (yo) ✅ | — | Atajos de teclado nuevos, repaso visual, pruebas de punta a punta, docs. |
 | **Después** | | Voces 1–4, digitación automática, notas que caen, reordenar compases arrastrando, editor de curvas de bend. |
 
 ## 7. Riesgos
@@ -228,6 +228,29 @@ distinguir con fiabilidad cae al menú del compás.
 - **Nombre de pista encima** del primer sistema (nueva orientación `Above` en el fork de
   AlphaTab): la primera fila ya no se desplaza respecto a las demás.
 - **Eliminar** en la cabecera de cada tarjeta de instrumento.
+
+### Paquetes P1–P4 y E6 (6 dic 2026)
+
+- **Pista** (`editor/track/`): añadir, duplicar (con su sonido y descripción), eliminar
+  y mover pistas; afinación y cejilla; qué se ve por pentagrama. `Ctrl+↑/↓` cambia de pista.
+- **Compás** (`editor/bar/`): menú del compás completo (clave, armadura, métrica, tempo,
+  repeticiones, vueltas, saltos), doble barra, compás libre, anacrusa, salto de línea,
+  símil, multisilencio, completar/recortar. Los saltos de línea siguen a su compás al
+  insertar o borrar.
+- **Nota** (`editor/note/`): todo lo de la tabla de la sección 3 salvo staccatissimo
+  (AlphaTab no lo tiene). Las secciones de cuerda y teclado solo aparecen en su
+  instrumento.
+- **Canción** (`editor/song/`): datos de la canción, conteo de entrada, ir al compás
+  (`Ctrl+G`), oír al editar y entrenador de velocidad.
+- **Integración**: el clic derecho busca el beat en el pentagrama bajo el puntero
+  (`getBeatAtPos` de AlphaTab devolvía el de la primera pista) y reconoce notas por
+  encima de las líneas; deshacer y recargar respetan las pistas visibles; cabecera
+  («Letra», «Música»…) y «Tiempo libre» en español en el fork.
+
+**Limitaciones conocidas** (de AlphaTab): el pedal y el arpegio de piano se dibujan
+pero no cambian el sonido; el conteo de entrada es siempre de un compás; los saltos de
+línea y el multisilencio no se exportan a Guitar Pro; copiar y pegar no lleva las marcas
+de pedal (viven en el compás).
 
 ## 9. Guía para los paquetes (P1–P4)
 

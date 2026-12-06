@@ -8,7 +8,7 @@ export const barExtension: EditorExtension = {
   id: "bar",
   actions: barActions,
   sections: [
-    { id: "bar.structure", tab: "bar", title: "Barras y estructura", order: 110, Component: BarStructureSection },
+    { id: "bar.structure", tab: "bar", title: "Barras y repeticiones", order: 110, Component: BarStructureSection },
     { id: "bar.duration", tab: "bar", title: "Duración del compás", order: 120, Component: BarDurationSection },
   ],
 };
