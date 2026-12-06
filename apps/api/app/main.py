@@ -43,17 +43,23 @@ async def _cache_sweeper() -> None:
             logger.exception("Fallo barriendo la caché")
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    init_db()
-    # Sincroniza soundbanks desde S3 (si está configurado) sin bloquear el arranque.
+async def _sync_soundbanks() -> None:
+    """Descarga de S3 los soundbanks que falten. En segundo plano: con el volumen
+    vacío son ~760 MB y varios minutos, y la API no puede quedarse sin responder
+    mientras tanto (solo el render espera a tenerlos). boto3 escribe cada fichero
+    en uno temporal y lo renombra al final, así que nunca se lee uno a medias."""
     try:
         from .soundbanks_sync import sync_soundbanks_from_s3
 
         await asyncio.to_thread(sync_soundbanks_from_s3)
     except Exception:  # noqa: BLE001
         logger.exception("Fallo sincronizando soundbanks desde S3")
-    sweeper = asyncio.create_task(_cache_sweeper())
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    tasks = [asyncio.create_task(_sync_soundbanks()), asyncio.create_task(_cache_sweeper())]
     try:
         if mcp_endpoint is not None:
             async with mcp_endpoint.run():
@@ -61,7 +67,8 @@ async def lifespan(app: FastAPI):
         else:
             yield
     finally:
-        sweeper.cancel()
+        for task in tasks:
+            task.cancel()
 
 
 app = FastAPI(title="Musix API", version="1.0.0", lifespan=lifespan)
