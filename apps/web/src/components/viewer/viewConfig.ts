@@ -1,8 +1,12 @@
 // Configuración de vista de la partitura (customización del usuario).
 
-export type FrameKind = "extended" | "central" | "folio";
+export type FrameKind = "extended" | "custom" | "central" | "folio";
 export type Orientation = "portrait" | "landscape";
-export type Alignment = "normal" | "ordered";
+/**
+ * Compases por línea: "normal" = automático (AlphaTab decide), "ordered" = número
+ * fijo (`barsPerRow`), "width" = tantos como quepan con un ancho de compás (`barWidth`).
+ */
+export type Alignment = "normal" | "ordered" | "width";
 /** Modo de visualización: partitura (AlphaTab) o letra (acordes + letra). */
 export type ViewMode = "score" | "lyrics";
 /** Cómo se calculan los saltos de línea en la vista de letra. */
@@ -20,14 +24,18 @@ export interface LyricsConfig {
 export interface ViewConfig {
   /** Modo de visualización: partitura o letra. */
   mode: ViewMode;
-  /** Marco: extendido (ancho completo), central (con márgenes) o folio. */
+  /** Marco: extendido (ancho completo), ajustable (`frameWidth`), central (1000 px) o folio. */
   frame: FrameKind;
+  /** Ancho máximo (px) del marco ajustable. */
+  frameWidth: number;
   /** Orientación del folio. */
   orientation: Orientation;
   /** Alineación de compases: normal (auto) u ordenada (N por fila). */
   alignment: Alignment;
   /** Compases por fila cuando la alineación es "ordenada". */
   barsPerRow: number;
+  /** Ancho aproximado de cada compás (px en pantalla) con la alineación "width". */
+  barWidth: number;
   /** Configuración propia de la vista de letra. */
   lyrics: LyricsConfig;
 }
@@ -38,12 +46,17 @@ export const DEFAULT_LYRICS: LyricsConfig = {
   customBreaks: [],
 };
 
+export const FRAME_WIDTH = { min: 700, max: 3000 };
+export const BAR_WIDTH = { min: 120, max: 800 };
+
 export const DEFAULT_VIEW: ViewConfig = {
   mode: "score",
   frame: "extended",
   orientation: "portrait",
+  frameWidth: 1400,
   alignment: "normal",
   barsPerRow: 4,
+  barWidth: 280,
   lyrics: DEFAULT_LYRICS,
 };
 
@@ -143,6 +156,9 @@ export function frameClass(v: ViewConfig): string {
   switch (v.frame) {
     case "central":
       return "mx-auto max-w-[1000px] rounded-md bg-[#fbfaf7] p-8 shadow-md";
+    case "custom":
+      // El ancho va en `style` (maxWidth = frameWidth); relative para los tiradores.
+      return "relative mx-auto rounded-md bg-[#fbfaf7] px-6 py-8 shadow-md";
     case "folio":
       return "mx-auto my-6 bg-paper p-12 shadow-xl";
     default:

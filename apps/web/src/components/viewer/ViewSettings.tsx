@@ -1,8 +1,12 @@
+import { useState } from "react";
+
 import Icon from "../ui/Icon";
 import Popover, { OptionGroup } from "./Popover";
 import {
   BLOCK_LABELS,
+  BAR_WIDTH,
   BLOCK_ORDER,
+  FRAME_WIDTH,
   REGION_OPTIONS,
   type Alignment,
   type FrameKind,
@@ -96,6 +100,7 @@ export default function ViewSettings({ view, onChange, layout, onLayoutChange, d
           onChange={(frame) => set({ frame })}
           options={[
             { value: "extended", label: "Extendido" },
+            { value: "custom", label: "Ajustable" },
             { value: "central", label: "Central" },
             { value: "folio", label: "Folio" },
           ]}
@@ -114,30 +119,55 @@ export default function ViewSettings({ view, onChange, layout, onLayoutChange, d
         />
       )}
 
+      {!isLyrics && view.frame === "custom" && (
+        <RangeRow
+          label="Ancho del marco"
+          value={view.frameWidth}
+          min={FRAME_WIDTH.min}
+          max={FRAME_WIDTH.max}
+          step={20}
+          onChange={(frameWidth) => set({ frameWidth })}
+          hint="También puedes arrastrar los bordes del marco."
+        />
+      )}
+
       {!isLyrics && (
         <OptionGroup<Alignment>
-          label="Alineación de compases"
+          label="Compases por línea"
           value={view.alignment}
           onChange={(alignment) => set({ alignment })}
           options={[
-            { value: "normal", label: "Normal" },
-            { value: "ordered", label: "Ordenada" },
+            { value: "normal", label: "Automático" },
+            { value: "ordered", label: "Número fijo" },
+            { value: "width", label: "Por ancho" },
           ]}
         />
       )}
 
       {!isLyrics && view.alignment === "ordered" && (
-        <label className="flex items-center justify-between gap-2 text-xs text-slate-400">
-          Compases por fila
+        <label className="mb-3 flex items-center justify-between gap-2 text-xs text-slate-400">
+          Compases por línea
           <input
             type="number"
             min={1}
-            max={12}
+            max={16}
             value={view.barsPerRow}
-            onChange={(e) => set({ barsPerRow: Math.max(1, Math.min(12, Number(e.target.value))) })}
+            onChange={(e) => set({ barsPerRow: Math.max(1, Math.min(16, Number(e.target.value) || 1)) })}
             className="w-16 rounded-md border border-ink-500 bg-ink-800 px-2 py-1 text-right"
           />
         </label>
+      )}
+
+      {!isLyrics && view.alignment === "width" && (
+        <RangeRow
+          label="Ancho de compás"
+          value={view.barWidth}
+          min={BAR_WIDTH.min}
+          max={BAR_WIDTH.max}
+          step={10}
+          onChange={(barWidth) => set({ barWidth })}
+          hint="Caben tantos compases como permita el ancho; se reparten la línea entera."
+        />
       )}
 
       <div className="my-3 border-t border-ink-700" />
@@ -158,6 +188,55 @@ export default function ViewSettings({ view, onChange, layout, onLayoutChange, d
         />
       ))}
     </Popover>
+  );
+}
+
+// Deslizador con su valor en px. Se aplica al soltar (cada cambio re-renderiza la
+// partitura, que en partituras largas tarda).
+function RangeRow({
+  label,
+  value,
+  min,
+  max,
+  step,
+  onChange,
+  hint,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  onChange: (v: number) => void;
+  hint?: string;
+}) {
+  const [draft, setDraft] = useState<number | null>(null);
+  const shown = draft ?? value;
+  const commit = () => {
+    if (draft != null && draft !== value) onChange(draft);
+    setDraft(null);
+  };
+  return (
+    <div className="mb-3">
+      <div className="mb-1 flex items-center justify-between text-xs text-slate-400">
+        <span>{label}</span>
+        <span className="font-mono text-slate-300">{shown} px</span>
+      </div>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={shown}
+        onChange={(e) => setDraft(Number(e.target.value))}
+        onPointerUp={commit}
+        onKeyUp={commit}
+        onBlur={commit}
+        className="w-full accent-accent"
+        aria-label={label}
+      />
+      {hint && <p className="mt-0.5 text-[11px] leading-snug text-slate-500">{hint}</p>}
+    </div>
   );
 }
 

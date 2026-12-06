@@ -26,7 +26,13 @@ import {
   type ModeKey,
   type ScaleAssignment,
 } from "../lib/scales";
-import { MetronomeEngine, type MetronomeBar, type MetronomeConfig } from "../lib/metronome";
+import {
+  MetronomeEngine,
+  loadMetronomeConfig,
+  saveMetronomeConfig,
+  type MetronomeBar,
+  type MetronomeConfig,
+} from "../lib/metronome";
 import {
   clefMiddleStep,
   clefTopStep,
@@ -66,6 +72,7 @@ import { PlusMinus, ToolButton, ToolLabel } from "./viewer/ToolControls";
 import ViewSettings from "./viewer/ViewSettings";
 import {
   BLOCK_ORDER,
+  FRAME_WIDTH,
   frameClass,
   loadLayout,
   loadView,
@@ -428,6 +435,8 @@ export default function ScoreViewer({
   // backend exige el permiso de verdad (403); aquí solo ocultamos lo vetado.
   const canRenderAudio = Boolean(user?.experimental);
   const containerRef = useRef<HTMLDivElement>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
+  const [frameDragW, setFrameDragW] = useState<number | null>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const apiRef = useRef<alphaTab.AlphaTabApi | null>(null);
   const metroRef = useRef<MetronomeEngine | null>(null);
@@ -452,7 +461,7 @@ export default function ScoreViewer({
 
   const [speed, setSpeed] = useState(1);
   const [metroOn, setMetroOn] = useState(false);
-  const [metroCfg, setMetroCfg] = useState<MetronomeConfig>({ subdivision: "quarter", accent: "first" });
+  const [metroCfg, setMetroCfg] = useState<MetronomeConfig>(loadMetronomeConfig);
   const [looping, setLooping] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [view, setView] = useState<ViewConfig>(loadView);
@@ -949,16 +958,35 @@ export default function ScoreViewer({
     }
   }, [scoreData]);
 
+  // Ancho del lienzo de la partitura (para «compases por línea: por ancho»).
+  const [canvasW, setCanvasW] = useState(0);
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    // Oculto (vista de letra) mide 0: se conserva el último ancho real.
+    const ro = new ResizeObserver(() => el.clientWidth > 0 && setCanvasW(Math.round(el.clientWidth)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  // Compases por línea en uso (-1 = automático). «Por ancho»: los que quepan con el
+  // ancho de compás pedido; el reparto lo hace AlphaTab estirándolos a toda la línea.
+  const barsPerRow =
+    view.alignment === "ordered"
+      ? view.barsPerRow
+      : view.alignment === "width" && canvasW > 0
+        ? Math.max(1, Math.floor(canvasW / view.barWidth))
+        : -1;
   // Ajustes de vista.
   useEffect(() => {
     const api = apiRef.current;
     if (!api || !hasScore) return;
     const d = api.settings.display;
     d.layoutMode = alphaTab.LayoutMode.Page;
-    d.barsPerRow = view.alignment === "ordered" ? view.barsPerRow : -1;
+    d.barsPerRow = barsPerRow;
     api.updateSettings();
     api.render();
-  }, [view, hasScore]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view.mode, view.frame, view.frameWidth, view.orientation, barsPerRow, hasScore]);
   // Persistencia de vista y disposición (sobreviven a recargas).
   useEffect(() => saveView(view), [view]);
   useEffect(() => saveLayout(layout), [layout]);
@@ -990,10 +1018,8 @@ export default function ScoreViewer({
 
   // Metrónomo al día.
   useEffect(() => {
-    if (metroRef.current) {
-      metroRef.current.subdivision = metroCfg.subdivision;
-      metroRef.current.accent = metroCfg.accent;
-    }
+    metroRef.current?.configure(metroCfg);
+    saveMetronomeConfig(metroCfg);
   }, [metroCfg]);
   useEffect(() => {
     if (metroRef.current) metroRef.current.speed = speed;
@@ -1070,6 +1096,18 @@ export default function ScoreViewer({
       if (!next) metroRef.current?.stop();
       return next;
     });
+  }
+  // Métricas distintas de la partitura, en orden de aparición (para las agrupaciones).
+  function scoreMeters(): { numerator: number; denominator: number }[] {
+    const seen = new Set<string>();
+    const out: { numerator: number; denominator: number }[] = [];
+    for (const mb of apiRef.current?.score?.masterBars ?? []) {
+      const k = `${mb.timeSignatureNumerator}/${mb.timeSignatureDenominator}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push({ numerator: mb.timeSignatureNumerator, denominator: mb.timeSignatureDenominator });
+    }
+    return out;
   }
   function toggleLoop() {
     setLooping((l) => {
@@ -3667,7 +3705,40 @@ export default function ScoreViewer({
   // Botón de icono cuadrado, coherente en toda la barra.
   const iconBtn =
     "flex h-8 w-8 items-center justify-center rounded-md text-slate-300 transition-colors hover:bg-ink-600 disabled:opacity-40 disabled:hover:bg-transparent";
-  const wrapperStyle = view.frame === "folio" ? { width: pageDims(view.orientation).width } : undefined;
+  const wrapperStyle =
+    view.frame === "folio"
+      ? { width: pageDims(view.orientation).width }
+      : view.frame === "custom"
+        ? { maxWidth: view.frameWidth }
+        : undefined;
+  // Marco ajustable: arrastrar un borde lo ensancha por los dos lados (va centrado).
+  // Mientras se arrastra solo cambia el CSS; la partitura se recoloca al soltar.
+  function startFrameResize(e: React.PointerEvent<HTMLDivElement>, side: 1 | -1) {
+    const frame = frameRef.current;
+    if (!frame) return;
+    e.preventDefault();
+    const handle = e.currentTarget;
+    handle.setPointerCapture(e.pointerId);
+    const x0 = e.clientX;
+    const w0 = frame.getBoundingClientRect().width;
+    const avail = frame.parentElement?.clientWidth ?? Infinity;
+    let w = w0;
+    const move = (ev: PointerEvent) => {
+      w = Math.round(Math.min(FRAME_WIDTH.max, avail, Math.max(FRAME_WIDTH.min, w0 + 2 * side * (ev.clientX - x0))));
+      frame.style.maxWidth = `${w}px`;
+      setFrameDragW(w);
+    };
+    const up = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+      setFrameDragW(null);
+      setView((v) => ({ ...v, frameWidth: w }));
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+  }
 
   // ── Bloques de panel (ubicables por región) ────────────────────
   // Bloque "Herramientas": Edición (figura/compases) + propiedades del beat/compás.
@@ -4583,7 +4654,14 @@ export default function ScoreViewer({
         <SpeedSlider value={speed} onChange={changeSpeed} disabled={!ready} />
 
         <div className="mx-1 h-5 w-px bg-ink-600" />
-        <MetronomeSettings enabled={metroOn} onToggle={toggleMetronome} config={metroCfg} onChange={setMetroCfg} disabled={!ready} />
+        <MetronomeSettings
+          enabled={metroOn}
+          onToggle={toggleMetronome}
+          config={metroCfg}
+          onChange={setMetroCfg}
+          getMeters={scoreMeters}
+          disabled={!ready}
+        />
         <Tooltip label="Repetir selección (L)">
           <button
             className={`${iconBtn} ${looping ? "bg-accent text-ink-900 hover:bg-accent" : ""}`}
@@ -4874,9 +4952,29 @@ export default function ScoreViewer({
               </div>
             )}
             <div
+              ref={frameRef}
               className={`${frameClass(view)} ${view.mode === "lyrics" ? "hidden" : ""}`}
               style={wrapperStyle}
             >
+              {view.frame === "custom" &&
+                ([-1, 1] as const).map((side) => (
+                  <div
+                    key={side}
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="Ancho del marco"
+                    title="Arrastra para cambiar el ancho"
+                    onPointerDown={(e) => startFrameResize(e, side)}
+                    className={`group absolute inset-y-0 z-10 flex w-3 cursor-col-resize touch-none ${side < 0 ? "left-0 justify-start" : "right-0 justify-end"}`}
+                  >
+                    <div className="h-full w-1 rounded bg-black/5 transition-colors group-hover:bg-accent/70" />
+                  </div>
+                ))}
+              {frameDragW != null && (
+                <div className="pointer-events-none sticky top-2 z-20 mx-auto -mb-6 w-fit rounded bg-ink-900/80 px-2 py-0.5 font-mono text-xs text-slate-100">
+                  {frameDragW} px
+                </div>
+              )}
               <div className={`relative ${editMode ? "musix-editing" : ""}`}>
                 <div ref={containerRef} />
                 {scalesMode &&

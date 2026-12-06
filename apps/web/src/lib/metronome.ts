@@ -11,13 +11,25 @@
 // los acentos caen siempre en el 1 de cada compás. `offsetMs` permite ajustar el
 // adelanto/retraso respecto al audio de AlphaTab.
 
-export type Subdivision = "half" | "quarter" | "eighth" | "sixteenth";
+/**
+ * Qué se marca. "beat": el pulso del compás según su métrica y agrupación (6/8 → 2
+ * pulsos de negra con puntillo, 7/8 → 2+2+3, 4/4 → 4 negras). El resto, una figura
+ * fija; en ese caso los clics que caen en un pulso suenan más fuertes que los demás.
+ */
+export type Subdivision = "beat" | "half" | "quarter" | "eighth" | "triplet" | "sixteenth";
 export type AccentPattern = "none" | "first" | "first-third";
 
 export interface MetronomeConfig {
   subdivision: Subdivision;
   accent: AccentPattern;
+  /**
+   * Agrupación del pulso por métrica, en figuras del denominador ("7/8" → [2, 2, 3]).
+   * Las métricas sin entrada usan `defaultGrouping`.
+   */
+  groupings: Record<string, number[]>;
 }
+
+export const DEFAULT_METRONOME: MetronomeConfig = { subdivision: "beat", accent: "first", groupings: {} };
 
 // Un compás tal como suena (ticks MIDI absolutos, 960 por negra).
 export interface MetronomeBar {
@@ -33,15 +45,123 @@ export interface MetronomeBar {
 
 const QUARTER_TICKS = 960;
 const WHOLE_TICKS = QUARTER_TICKS * 4;
-// Denominador de la figura que se marca con cada subdivisión.
-const SUBDIVISION_DEN: Record<Subdivision, number> = {
-  half: 2,
-  quarter: 4,
-  eighth: 8,
-  sixteenth: 16,
+// Duración (ticks) de la figura que se marca con cada opción fija.
+const FIGURE_TICKS: Record<Exclude<Subdivision, "beat">, number> = {
+  half: WHOLE_TICKS / 2,
+  quarter: WHOLE_TICKS / 4,
+  eighth: WHOLE_TICKS / 8,
+  triplet: WHOLE_TICKS / 12, // corchea de tresillo
+  sixteenth: WHOLE_TICKS / 16,
 };
+const EPS = 1e-6;
 
-type ClickKind = "accent" | "beat" | "sub";
+export const meterKey = (numerator: number, denominator: number) => `${numerator}/${denominator}`;
+
+/**
+ * Agrupación habitual de una métrica, en figuras del denominador.
+ * Compuestos (6/8, 9/8, 12/8, 6/16…): grupos de 3 (negra con puntillo).
+ * Irregulares de corchea (5/8, 7/8, 11/8…): doses y un tres al final (2+3, 2+2+3).
+ * El resto (4/4, 3/4, 2/2, 4/8…): un pulso por figura del denominador.
+ */
+export function defaultGrouping(numerator: number, denominator: number): number[] {
+  const n = Math.max(1, Math.round(numerator));
+  if (denominator >= 8 && n > 3) {
+    if (n % 3 === 0) return Array(n / 3).fill(3);
+    if (n % 2 === 1) return [...Array((n - 3) / 2).fill(2), 3];
+  }
+  return Array(n).fill(1);
+}
+
+/** Agrupación en uso para una métrica (la del usuario si es válida). */
+export function meterGrouping(numerator: number, denominator: number, groupings: Record<string, number[]>) {
+  const g = groupings[meterKey(numerator, denominator)];
+  return g && isValidGrouping(g, numerator) ? g : defaultGrouping(numerator, denominator);
+}
+
+export function isValidGrouping(g: number[], numerator: number) {
+  return g.length > 0 && g.every((x) => Number.isInteger(x) && x > 0) && g.reduce((a, b) => a + b, 0) === numerator;
+}
+
+/** "2+2+3" → [2, 2, 3]; null si no suma el numerador. */
+export function parseGrouping(text: string, numerator: number): number[] | null {
+  const parts = text.split(/[+\s,]+/).filter(Boolean).map(Number);
+  return isValidGrouping(parts, numerator) ? parts : null;
+}
+
+export type ClickKind = "accent" | "beat" | "sub";
+
+/**
+ * Clics de un compás: desplazamiento en ticks desde su inicio y tipo. Pura (sin
+ * audio), para poder probarla. En la anacrusa los pulsos se cuentan desde el final.
+ */
+export function barClicks(
+  bar: Pick<MetronomeBar, "start" | "end" | "numerator" | "denominator" | "anacrusis">,
+  config: Pick<MetronomeConfig, "subdivision" | "accent" | "groupings">,
+): { offset: number; kind: ClickKind }[] {
+  const unit = WHOLE_TICKS / Math.max(1, bar.denominator);
+  const nominal = Math.max(1, bar.numerator) * unit;
+  const len = bar.end - bar.start;
+  if (len <= 0) return [];
+  const phase = bar.anacrusis && len < nominal ? nominal - len : 0;
+  const span = Math.max(nominal, len + phase);
+  const groups = meterGrouping(bar.numerator, bar.denominator, config.groupings);
+
+  // Comienzo de cada pulso (grupo) y su número dentro del compás. Si el compás dura
+  // más de lo nominal, la agrupación se repite.
+  const pulses: { at: number; index: number }[] = [];
+  for (let base = 0; base < span - EPS; base += nominal) {
+    let at = base;
+    groups.forEach((g, index) => {
+      if (at < span - EPS) pulses.push({ at, index });
+      at += g * unit;
+    });
+  }
+  const accented = (index: number) =>
+    config.accent === "first" ? index === 0 : config.accent === "first-third" ? index === 0 || index === 2 : false;
+
+  let points: { at: number; index: number }[];
+  if (config.subdivision === "beat") points = pulses;
+  else {
+    const step = FIGURE_TICKS[config.subdivision];
+    points = [];
+    let k = 0;
+    for (let at = 0; at < span - EPS; at = ++k * step) {
+      const pulse = pulses.find((p) => Math.abs(p.at - at) < EPS);
+      points.push({ at, index: pulse ? pulse.index : -1 });
+    }
+  }
+  const out: { offset: number; kind: ClickKind }[] = [];
+  for (const p of points) {
+    const offset = p.at - phase;
+    if (offset < -EPS) continue;
+    if (offset >= len - EPS) break;
+    const kind: ClickKind = p.index < 0 ? "sub" : accented(p.index) ? "accent" : "beat";
+    out.push({ offset: Math.max(0, offset), kind });
+  }
+  return out;
+}
+
+const STORE_KEY = "musix_metronome";
+export function loadMetronomeConfig(): MetronomeConfig {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<MetronomeConfig>;
+      return { ...DEFAULT_METRONOME, ...p, groupings: { ...(p.groupings ?? {}) } };
+    }
+  } catch {
+    /* ignore */
+  }
+  return DEFAULT_METRONOME;
+}
+export function saveMetronomeConfig(c: MetronomeConfig) {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(c));
+  } catch {
+    /* ignore */
+  }
+}
+
 interface Click {
   ms: number; // tiempo de canción (a velocidad 1)
   kind: ClickKind;
@@ -67,8 +187,7 @@ export class MetronomeEngine {
   private pending: { time: number; out: GainNode }[] = [];
 
   private _speed = 1;
-  private _subdivision: Subdivision = "quarter";
-  private _accent: AccentPattern = "first";
+  private config: MetronomeConfig = DEFAULT_METRONOME;
   offsetMs = 0; // ajuste fino de alineación con el audio
 
   get enabled() {
@@ -84,20 +203,10 @@ export class MetronomeEngine {
     this.reanchor();
     this._speed = v;
   }
-  get subdivision() {
-    return this._subdivision;
-  }
-  set subdivision(v: Subdivision) {
-    if (v === this._subdivision) return;
-    this._subdivision = v;
-    this.rebuildClicks();
-  }
-  get accent() {
-    return this._accent;
-  }
-  set accent(v: AccentPattern) {
-    if (v === this._accent) return;
-    this._accent = v;
+  /** Qué marca, acentos y agrupaciones (re-planifica al momento). */
+  configure(config: MetronomeConfig) {
+    if (config === this.config) return;
+    this.config = config;
     this.rebuildClicks();
   }
 
@@ -216,31 +325,10 @@ export class MetronomeEngine {
     this.anchor = { ms: this.anchor.ms + (now - this.anchor.audio) * 1000 * this._speed, audio: now };
   }
 
-  private isAccented(beatInBar: number) {
-    if (this._accent === "first") return beatInBar === 0;
-    if (this._accent === "first-third") return beatInBar === 0 || beatInBar === 2;
-    return false;
-  }
-
   private rebuildClicks() {
     const clicks: Click[] = [];
-    const subTicks = WHOLE_TICKS / SUBDIVISION_DEN[this._subdivision];
     for (const bar of this.bars) {
-      const beatTicks = WHOLE_TICKS / Math.max(1, bar.denominator);
-      const nominal = bar.numerator * beatTicks;
-      const len = bar.end - bar.start;
-      if (len <= 0) continue;
-      // En la anacrusa los pulsos se cuentan desde el final del compás.
-      const phase = bar.anacrusis && len < nominal ? nominal - len : 0;
-      const first = Math.ceil(phase / subTicks) * subTicks;
-      for (let p = first; p < Math.max(nominal, len + phase); p += subTicks) {
-        const tick = bar.start + p - phase;
-        if (tick >= bar.end) break;
-        const onBeat = Math.abs(p % beatTicks) < 1e-6;
-        const beatInBar = onBeat ? Math.round(p / beatTicks) : -1;
-        const kind: ClickKind = onBeat ? (this.isAccented(beatInBar) ? "accent" : "beat") : "sub";
-        clicks.push({ ms: this.msAt(tick), kind });
-      }
+      for (const c of barClicks(bar, this.config)) clicks.push({ ms: this.msAt(bar.start + c.offset), kind: c.kind });
     }
     this.clicks = clicks;
     // Mantén la posición de planificación coherente con la nueva lista.
