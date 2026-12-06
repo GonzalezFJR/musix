@@ -1,13 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="Musix">
-  <!-- Tile de marca: fondo redondeado oscuro + µ6, visible en cualquier pestaña. -->
+  <!-- Tile de marca: fondo redondeado oscuro + µ6 monolínea, visible en cualquier pestaña. -->
   <rect width="96" height="96" rx="22" fill="#0b0d12"/>
-  <g transform="translate(-2.5,9) scale(0.78)">
-    <g fill="none" stroke="#f8fafc" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M26,30 V90"/>
-      <path d="M26,62 C26,73 33,77 41,77 C49,77 55,72 55,62 V30"/>
-    </g>
-    <g fill="none" stroke="#2dd4bf" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M106,16 C96,10 82,12 79,30 C77,44 77,52 90,52 C100,52 104,46 104,39 C104,32 99,28 91,28 C84,28 80,32 79,37"/>
-    </g>
+  <g transform="translate(48 50) scale(.74) translate(-73 -64)" fill="none" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M30,44 C30,54 30,64 30,74 C30,84 30,94 30,104" stroke="#f8fafc"/>
+    <path d="M30,64 C30,72.84 37.16,80 46,80 C54.84,80 62,72.84 62,64 C62,64 62,64 62,64 C62,64 62,64 62,64" stroke="#f8fafc"/>
+    <path d="M62,44 C62,50 62,56 62,62 C62,68 62,74 62,80" stroke="#f8fafc"/>
+    <path d="M114,31 C110.5,27.5 104,26 98.25,30.38 C92.5,34.75 87.5,45 87,65" stroke="#2dd4bf"/>
+    <path d="M87,65 C87,73.28 93.72,80 102,80 C110.28,80 117,73.28 117,65 C117,56.72 110.28,50 102,50 C93.72,50 87,56.72 87,65" stroke="#2dd4bf"/>
   </g>
 </svg>
