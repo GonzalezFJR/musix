@@ -1,5 +1,6 @@
 // Extensiones activas del editor, en orden. Cada paquete añade aquí la suya (una línea).
+import { barExtension } from "./bar";
 import { coreExtension } from "./core";
 import type { EditorExtension } from "./types";
 
-export const EXTENSIONS: EditorExtension[] = [coreExtension];
+export const EXTENSIONS: EditorExtension[] = [coreExtension, barExtension];
