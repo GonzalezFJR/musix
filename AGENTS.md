@@ -108,7 +108,7 @@ Logs: `docker compose -f docker-compose.prod.yml logs -f api`
   - **Ligero, para todas las cuentas**: lo que corre en el navegador, guardar proyectos y
     carpetas, y lo que en el servidor solo manipula partituras con el sidecar: Score API,
     MIDI→proyecto y el MCP sin audio. La Score API y MIDI→proyecto tienen un límite de 60
-    llamadas por minuto y usuario. Quien entra sin cuenta en `/try` solo usa el navegador.
+    llamadas por minuto y usuario. Quien entra sin cuenta en `/editor` (`/try` redirige ahí) solo usa el navegador.
   - **Pesado, solo `EXPERIMENTAL_ROLES`** (por defecto `admin`): todo lo que procesa audio
     en el servidor (render MP3, instrumentos SFZ, Audio Lab y el permiso MCP `audio:run`).
     Trabajos de audio por usuario: `AUDIO_JOBS_ACTIVE` (3) a la vez y `AUDIO_JOBS_PER_DAY`

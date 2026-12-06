@@ -54,9 +54,10 @@ export default function RegisterPage() {
     >
       {!registration_enabled ? (
         <p className="text-center text-sm text-slate-400">
-          El registro está cerrado: las cuentas se crean por invitación. Mientras tanto puedes{" "}
-          <Link to="/try" className="text-accent hover:underline">
-            probar el editor sin cuenta
+          El registro está cerrado: las cuentas se crean por invitación. El editor se puede
+          usar sin cuenta:{" "}
+          <Link to="/editor" className="text-accent hover:underline">
+            abrir el editor
           </Link>
           .
         </p>

@@ -1,4 +1,4 @@
-// Borrador local del editor sin cuenta (/try). Vive en IndexedDB, dentro del
+// Borrador local del editor sin cuenta (/editor). Vive en IndexedDB, dentro del
 // navegador: nunca se envía al servidor. Se usa IndexedDB y no localStorage
 // porque una partitura multipista en JSON supera con facilidad sus ~5 MB.
 

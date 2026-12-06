@@ -36,7 +36,7 @@ descrito en la sección 3.
    `.env` de minibox; no se versiona). Es el único que nombra, degrada, invita o borra
    administradores, y no se le puede degradar ni borrar.
 3. **Rol por defecto: `standard`.** Es el que recibe quien acepta una invitación.
-4. **Usuarios sin cuenta: solo lo que corre en el navegador**, con borrador local en `/try`.
+4. **Usuarios sin cuenta: solo lo que corre en el navegador**, con borrador local en `/editor` (antes `/try`).
 5. **`standard`: todo lo ligero, también por MCP** (decidido el 6 dic 2026). Ligero es lo
    que se hace en el navegador o, en el servidor, solo manipula partituras: el sidecar
    AlphaTab tarda milisegundos y no toca audio. **Nada de audio en el servidor**: ni MP3,
@@ -65,7 +65,7 @@ descrito en la sección 3.
 Topes para `standard` por MCP: los mismos que hoy (60 llamadas por minuto, subidas de
 partitura de 20 MB, descargas de URL de 25 MB, enlaces de una hora).
 
-| | Sin cuenta (`/try`) | `standard` | `admin` |
+| | Sin cuenta (`/editor`) | `standard` | `admin` |
 |---|---|---|---|
 | Lo ligero de la tabla de arriba, en la web | sí (sin guardar en la nube) | sí | sí |
 | Servidor MCP (lectura, escritura, ficheros de partitura, visor) | no | sí | sí |
@@ -108,7 +108,7 @@ no código.
       `standard` (también en los contadores de estadísticas).
 - [x] Funciones de backend tras `ExperimentalUser` (403 para el resto): `/api/render/*`,
       `/api/instruments`, `/api/audio/*`, `/api/score/*`, `/api/projects/from-midi`.
-- [x] Editor sin cuenta en `/try` (borrador en IndexedDB; cero llamadas al backend).
+- [x] Editor sin cuenta en `/editor` (antes `/try`) (borrador en IndexedDB; cero llamadas al backend).
 - [x] Frontend: se oculta lo vetado (Audio Lab, MP3/SFZ), landing y login sin "crear
       cuenta", errores legibles del login con Google.
 

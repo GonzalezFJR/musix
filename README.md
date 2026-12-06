@@ -49,7 +49,7 @@ de servidor son modestos (un VPS de 2 vCPU / 4 GB RAM basta para el MVP).
   todo lo que corre en el navegador + guardar proyectos) y `pro` (reservado). Los
   **superadmins** (`SUPERADMIN_EMAILS`) son los únicos que nombran admins. Admin inicial vía
   `ADMIN_USERNAME`/`ADMIN_PASSWORD`.
-- **Editor sin cuenta** (`/try`): abre, edita, reproduce y exporta enteramente en el
+- **Editor sin cuenta** (`/editor`): abre, edita, reproduce y exporta enteramente en el
   navegador; el borrador se guarda en IndexedDB y nada llega al servidor.
 - **Servidor MCP** (experimental, solo admins): un cliente de IA (Claude, ChatGPT,
   Claude Code…) lee y edita tus proyectos y partituras. Se conecta por OAuth con la URL
@@ -149,7 +149,7 @@ musix/
 │   └── web/          # Frontend React
 │       └── src/
 │           ├── theme/     # ThemeContext (claro/normal/oscuro)
-│           └── pages/     # Dashboard, Editor, GuestEditor (/try), Invite, Admin…
+│           └── pages/     # Dashboard, Editor, GuestEditor (/editor), Invite, Admin…
 ├── docs/             # Roadmap, Score API, Audio Lab, servidor MCP, plan de mejoras
 ├── docker-compose.prod.yml   # Producción (ver AGENTS.md)
 ├── docker-compose.dev.yml    # Local: SQLite + disco, sin login

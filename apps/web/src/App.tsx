@@ -70,7 +70,8 @@ export default function App() {
       <Route path="/reset-password" element={<AuthRoute><ResetPasswordPage /></AuthRoute>} />
       <Route path="/invite" element={<AuthRoute><InvitePage /></AuthRoute>} />
       {/* Editor sin cuenta: todo ocurre en el navegador, nada llega al servidor. */}
-      <Route path="/try" element={<GuestEditorPage />} />
+      <Route path="/editor" element={<GuestEditorPage />} />
+      <Route path="/try" element={<Navigate to="/editor" replace />} />
       <Route path="/contact" element={<ContactPage />} />
       <Route path="/auth/callback" element={<AuthCallbackPage />} />
       {/* Consentimiento OAuth de clientes MCP (pide login si hace falta). */}

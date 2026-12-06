@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
 import { useAuth } from "../auth/AuthContext";
+import LoginForm from "../components/LoginForm";
 import ScoreViewer from "../components/ScoreViewer";
 import Icon from "../components/ui/Icon";
+import Modal from "../components/ui/Modal";
 import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
 import { clearDraft, loadDraft, saveDraft } from "../lib/localDraft";
@@ -18,13 +20,17 @@ async function blankScore(): Promise<Record<string, unknown>> {
 }
 
 /**
- * Editor sin cuenta. Todo ocurre en el navegador: abrir ficheros, editar,
+ * Editor sin cuenta (/editor). Todo ocurre en el navegador: abrir ficheros, editar,
  * reproducir y exportar. "Guardar" (y el guardado automático, unos segundos
  * después de cada cambio) escribe un único borrador en IndexedDB; no hay ninguna
  * llamada al backend (ni proyectos en la nube, ni render de audio).
  */
 export default function GuestEditorPage() {
   const { user } = useAuth();
+  const navigate = useNavigate();
+  // Modal de inicio de sesión (botón arriba a la derecha). Al entrar, a los proyectos;
+  // el borrador sigue en este navegador.
+  const [loginOpen, setLoginOpen] = useState(false);
   const [scoreData, setScoreData] = useState<Record<string, unknown> | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [hasDraft, setHasDraft] = useState(false);
@@ -88,10 +94,6 @@ export default function GuestEditorPage() {
             <Icon name="arrowLeft" size={18} />
           </Link>
         </Tooltip>
-        <h1 className="truncate font-semibold text-white">Editor sin cuenta</h1>
-        <span className="hidden text-xs text-slate-500 md:inline">
-          Todo se queda en este navegador. Exporta el fichero para conservarlo o llevártelo.
-        </span>
         <div className="ml-auto flex items-center gap-3">
           <button className="btn-ghost py-1 text-sm" onClick={startBlank}>
             Partitura en blanco
@@ -102,8 +104,17 @@ export default function GuestEditorPage() {
             </button>
           )}
           <Toggle checked={editMode} onChange={setEditMode} label="Modo edición" disabled={!hasContent} />
+          {!user && (
+            <button className="btn-primary py-1 text-sm" onClick={() => setLoginOpen(true)}>
+              Iniciar sesión
+            </button>
+          )}
         </div>
       </header>
+
+      <Modal open={loginOpen} onClose={() => setLoginOpen(false)} title="Inicia sesión" width={380}>
+        <LoginForm onSuccess={() => navigate("/")} />
+      </Modal>
 
       {error && <div className="bg-red-900/40 px-5 py-2 text-sm text-red-300">{error}</div>}
 

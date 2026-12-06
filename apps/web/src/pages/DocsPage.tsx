@@ -87,7 +87,7 @@ users/{user_id}/projects/{project_id}/original{ext}`}</pre>
         <Row k="admin" v="Acceso total: panel de admin, esta vista /docs y lo pesado del backend, todo lo que procesa audio (render MP3, instrumentos SFZ, Audio Lab, permiso MCP audio:run)." />
         <Row k="standard" v="Cuenta normal (rol por defecto al aceptar una invitación): todo lo ligero. Lo que corre en el navegador, guardar proyectos y carpetas, Score API, MIDI→proyecto y el MCP sin audio (leer, editar, importar y exportar partituras)." />
         <Row k="pro" v="Reservado para cuentas de pago. Hoy, mismos permisos que standard." />
-        <Row k="sin cuenta" v="Editor de prueba en /try: todo en el navegador, borrador en IndexedDB, nada llega al servidor." />
+        <Row k="sin cuenta" v="Editor en /editor: todo en el navegador, borrador en IndexedDB, nada llega al servidor." />
         <p className="mt-1 text-slate-400">
           Registro público cerrado (<code>ALLOW_REGISTRATION=false</code>): las cuentas se crean
           por invitación desde el panel de admin. Superadmins vía <code>SUPERADMIN_EMAILS</code>{" "}

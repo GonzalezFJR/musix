@@ -14,7 +14,7 @@ export default function LandingPage() {
         height={135}
       />
       <div className="flex w-56 flex-col gap-3">
-        <Link to="/try" className="btn-primary py-2.5 text-base">
+        <Link to="/editor" className="btn-primary py-2.5 text-base">
           Entrar
         </Link>
         <Link to="/login" className="btn-ghost py-2.5 text-base">
