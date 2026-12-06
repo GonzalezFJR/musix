@@ -63,7 +63,7 @@ export const SAMPLES: Sample[] = [
     frames: [
       frame(
         [
-          note(72, { hand: "right", finger: 5 }),
+          note(72, { hand: "right", finger: 4 }),
           note(76, { hand: "right" }),
           note(79, { hand: "right" }),
           note(48, { hand: "left", source: 1, color: "#f59e0b" }),
