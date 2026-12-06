@@ -6,7 +6,20 @@ from datetime import timedelta
 import pytest
 
 from app.db.sqlite import SqliteRepositories
-from app.models import ApiToken, Folder, Invitation, McpCall, Project, User, utcnow
+from app.models import (
+    ApiToken,
+    AuditEvent,
+    Folder,
+    Invitation,
+    McpCall,
+    OAuthClient,
+    OAuthCode,
+    OAuthGrant,
+    OAuthRefreshToken,
+    Project,
+    User,
+    utcnow,
+)
 
 
 def test_sqlite_migrates_legacy_roles(tmp_path):
@@ -154,6 +167,55 @@ def test_dynamo_api_tokens_and_mcp_log(dynamo):
     assert [(c.tool, c.ok, c.error) for c in calls] == [("read_bars", False, "boom"), ("list_projects", True, "")]
     assert calls[0].duration_ms == 12 and calls[0].chars == 345 and calls[0].created_at
     assert len(dynamo.mcp_log.recent(1)) == 1
+
+
+def test_dynamo_oauth_and_audit(dynamo):
+    now = utcnow()
+    user = dynamo.users.create(User(email="oauth@example.com", role="admin"))
+    assert user.session_version == 0
+    user.session_version = 3
+    dynamo.users.update(user)
+    assert dynamo.users.get_by_id(user.id).session_version == 3
+
+    dynamo.oauth.put_client(OAuthClient(client_id="mu6c_x", client_name="X", redirect_uris=["https://x/cb"]))
+    assert dynamo.oauth.get_client("mu6c_x").redirect_uris == ["https://x/cb"]
+    assert dynamo.oauth.get_client("nope") is None
+
+    code = OAuthCode(code_hash="c1", user_id=user.id, client_id="mu6c_x", redirect_uri="https://x/cb",
+                     code_challenge="ch", scopes=["projects:read"], resource="https://m/mcp",
+                     expires_at=now + timedelta(minutes=5))
+    dynamo.oauth.put_code(code)
+    assert dynamo.oauth.take_code("c1") == code
+    assert dynamo.oauth.take_code("c1") is None  # de un solo uso
+
+    grant = OAuthGrant(user_id=user.id, client_id="mu6c_x", client_name="X", scopes=["projects:read"])
+    dynamo.oauth.put_grant(grant)
+    assert dynamo.oauth.get_grant(user.id, grant.id) == grant
+    assert [g.id for g in dynamo.oauth.list_grants(user.id)] == [grant.id]
+    grant.last_used_at = now
+    dynamo.oauth.touch_grant(grant)
+    assert dynamo.oauth.get_grant(user.id, grant.id).last_used_at == now
+
+    rt = OAuthRefreshToken(token_hash="r1", grant_id=grant.id, user_id=user.id, client_id="mu6c_x",
+                           expires_at=now + timedelta(days=30))
+    dynamo.oauth.put_refresh(rt)
+    assert dynamo.oauth.get_refresh("r1").used_at is None
+    assert dynamo.oauth.mark_refresh_used("r1", now) is True
+    assert dynamo.oauth.mark_refresh_used("r1", now) is False  # atómico
+    assert dynamo.oauth.get_refresh("r1").used_at == now
+    assert dynamo.oauth.mark_refresh_used("nope", now) is False
+
+    # Revocar, o borrar al usuario, se lleva la concesión; `touch` no la resucita.
+    dynamo.oauth.delete_grant(grant)
+    dynamo.oauth.touch_grant(grant)
+    assert dynamo.oauth.get_grant(user.id, grant.id) is None
+    dynamo.oauth.put_grant(grant)
+    dynamo.users.delete(user)
+    assert dynamo.oauth.list_grants(user.id) == []
+
+    for i in range(3):
+        dynamo.audit.record(AuditEvent(id=f"0{i}", actor_email="a@x", action=f"act{i}"))
+    assert [e.action for e in dynamo.audit.recent(2)] == ["act2", "act1"]
 
 
 def test_dynamo_roles_and_stats(dynamo):

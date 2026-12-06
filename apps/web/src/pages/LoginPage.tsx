@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
 import { useAuth } from "../auth/AuthContext";
@@ -6,6 +6,7 @@ import AuthLayout from "../components/ui/AuthLayout";
 import GoogleButton from "../components/ui/GoogleButton";
 import { usePublicConfig } from "../config/PublicConfigContext";
 import { ApiError } from "../lib/api";
+import { takeReturnTo } from "../lib/returnTo";
 
 // Códigos con los que el backend devuelve aquí un login con Google fallido.
 const GOOGLE_ERRORS: Record<string, string> = {
@@ -27,15 +28,16 @@ export default function LoginPage() {
   );
   const [busy, setBusy] = useState(false);
 
-  if (user) navigate("/", { replace: true });
+  useEffect(() => {
+    if (user) navigate(takeReturnTo(), { replace: true });
+  }, [user, navigate]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
     setBusy(true);
     try {
-      await login(email, password);
-      navigate("/", { replace: true });
+      await login(email, password); // el efecto de arriba redirige al cambiar `user`
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Algo salió mal");
     } finally {

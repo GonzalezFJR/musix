@@ -49,6 +49,13 @@ class Settings(BaseSettings):
     # Tokens personales vivos por usuario, y días que se conserva el registro.
     mcp_max_tokens_per_user: int = 10
     mcp_log_ttl_days: int = 30
+    # OAuth para clientes MCP (Claude.ai, ChatGPT…). Musix es su propio servidor de
+    # autorización; se activa junto con el MCP.
+    oauth_access_token_minutes: int = 60
+    oauth_refresh_token_days: int = 30
+    # Registro dinámico de clientes (RFC 7591), para clientes sin Client ID Metadata
+    # Document (p. ej. Claude Code).
+    oauth_allow_dcr: bool = True
     # Cabecera con la IP real del cliente cuando hay un proxy de confianza delante
     # (en producción el nginx de la EC2 fija X-Real-IP). Vacío = IP del socket.
     client_ip_header: str = ""

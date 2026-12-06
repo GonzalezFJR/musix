@@ -199,6 +199,40 @@ export interface AdminMcpCall {
   chars: number;
   created_at: string;
 }
+// OAuth: aplicación conectada y petición de autorización de un cliente MCP.
+export interface OAuthGrant {
+  id: string;
+  client_id: string;
+  client_name: string;
+  client_uri: string;
+  scopes: string[];
+  created_at: string;
+  last_used_at: string | null;
+}
+export interface OAuthAuthorizeInfo {
+  ok: boolean;
+  error: string;
+  redirect_to: string | null;
+  client_id: string;
+  client_name: string;
+  client_uri: string;
+  redirect_host: string;
+  scopes: { id: string; label: string }[];
+  allowed: boolean;
+}
+export interface AdminAuditEvent {
+  id: string;
+  actor_id: string;
+  actor_email: string;
+  action: string;
+  target: string;
+  detail: string;
+  created_at: string;
+}
+export interface AdminConnections {
+  tokens: ApiToken[];
+  grants: OAuthGrant[];
+}
 export interface InvitationInfo {
   email: string;
   role: Role;
@@ -430,6 +464,39 @@ export const api = {
   },
   adminMcpCalls(limit = 100) {
     return request<AdminMcpCall[]>(`/admin/mcp-calls?limit=${limit}`);
+  },
+
+  adminAudit(limit = 100) {
+    return request<AdminAuditEvent[]>(`/admin/audit?limit=${limit}`);
+  },
+  adminConnections(userId: string) {
+    return request<AdminConnections>(`/admin/users/${userId}/connections`);
+  },
+  adminRevokeToken(userId: string, tokenId: string) {
+    return request<void>(`/admin/users/${userId}/tokens/${tokenId}`, { method: "DELETE" });
+  },
+  adminRevokeGrant(userId: string, grantId: string) {
+    return request<void>(`/admin/users/${userId}/grants/${grantId}`, { method: "DELETE" });
+  },
+  adminRevokeSessions(userId: string) {
+    return request<void>(`/admin/users/${userId}/revoke-sessions`, { method: "POST" });
+  },
+
+  // ── OAuth (clientes MCP) y sesiones ──────────────────────────
+  oauthAuthorizeInfo(search: string) {
+    return request<OAuthAuthorizeInfo>(`/oauth/authorize/info${search}`);
+  },
+  oauthDecide(params: Record<string, string>, approve: boolean) {
+    return request<{ redirect_to: string }>("/oauth/authorize", jsonBody("POST", { params, approve }));
+  },
+  oauthGrants() {
+    return request<OAuthGrant[]>("/oauth/grants");
+  },
+  oauthRevokeGrant(id: string) {
+    return request<void>(`/oauth/grants/${id}`, { method: "DELETE" });
+  },
+  logoutAll() {
+    return request<{ access_token: string }>("/auth/logout-all", { method: "POST" });
   },
 
   // ── Tokens personales (MCP) ──────────────────────────────────

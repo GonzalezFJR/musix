@@ -2,11 +2,22 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 
 import { useAuth } from "../auth/AuthContext";
+import ConnectedAppsSection from "../components/ConnectedAppsSection";
 import McpTokensSection from "../components/McpTokensSection";
+import { api } from "../lib/api";
 import { THEMES, THEME_LABELS, useTheme, type Theme } from "../theme/ThemeContext";
 
 export default function SettingsPage() {
-  const { user, updateProfile } = useAuth();
+  const { user, updateProfile, adoptToken } = useAuth();
+  const [sessionsClosed, setSessionsClosed] = useState(false);
+
+  // Cierra las demás sesiones; este navegador recibe un token nuevo y sigue dentro.
+  async function closeOtherSessions() {
+    if (!confirm("¿Cerrar la sesión en todos los demás dispositivos y navegadores?")) return;
+    const { access_token } = await api.logoutAll();
+    await adoptToken(access_token);
+    setSessionsClosed(true);
+  }
   const { theme, setTheme } = useTheme();
   const [form, setForm] = useState({
     display_name: user?.display_name ?? "",
@@ -111,6 +122,7 @@ export default function SettingsPage() {
 
       {/* Conexión MCP: solo para quien tiene acceso (de momento, administradores) */}
       {user?.mcp && <McpTokensSection />}
+      <ConnectedAppsSection show={Boolean(user?.mcp)} />
 
       {/* Cuenta */}
       <section className="card p-6">
@@ -124,6 +136,12 @@ export default function SettingsPage() {
             <span className="block text-slate-400">Rol</span>
             <span className="text-slate-200 capitalize">{user?.role}</span>
           </div>
+        </div>
+        <div className="mt-5 flex flex-wrap items-center gap-3 border-t border-ink-700 pt-4">
+          <button className="btn-ghost text-sm" onClick={closeOtherSessions}>
+            Cerrar sesión en los demás dispositivos
+          </button>
+          {sessionsClosed && <span className="text-sm text-accent">Hecho: solo sigue abierta esta ✓</span>}
         </div>
       </section>
     </div>

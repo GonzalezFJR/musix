@@ -6,6 +6,8 @@ import {
   api,
   ApiError,
   type AdminInvitation,
+  type AdminAuditEvent,
+  type AdminConnections,
   type AdminInvitationCreated,
   type AdminMcpCall,
   type AdminStats,
@@ -76,8 +78,14 @@ export default function AdminPanelPage() {
   const [lastInvite, setLastInvite] = useState<AdminInvitationCreated | null>(null);
   const [copied, setCopied] = useState(false);
   const [mcpCalls, setMcpCalls] = useState<AdminMcpCall[]>([]);
+  const [auditEvents, setAuditEvents] = useState<AdminAuditEvent[]>([]);
+  const [connections, setConnections] = useState<AdminConnections | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const refreshAudit = () => api.adminAudit().then(setAuditEvents).catch(() => {});
 
   useEffect(() => {
+    refreshAudit();
     api.adminMcpCalls().then(setMcpCalls).catch(() => {});
     api.adminStats().then(setStats).catch((e) => setError(errorText(e)));
     api.adminUsers().then((r) => setUsers(r.users)).catch((e) => setError(errorText(e)));
@@ -85,7 +93,24 @@ export default function AdminPanelPage() {
   }, []);
 
   async function openUser(id: string) {
+    setNotice(null);
+    setConnections(null);
     setSelected(await api.adminUser(id));
+    api.adminConnections(id).then(setConnections).catch(() => {});
+  }
+
+  // Acciones sobre las credenciales del usuario seleccionado.
+  async function userAction(action: () => Promise<void>, done: string) {
+    if (!selected) return;
+    setError(null);
+    try {
+      await action();
+      setNotice(done);
+      setConnections(await api.adminConnections(selected.id));
+      refreshAudit();
+    } catch (e) {
+      setError(errorText(e));
+    }
   }
 
   async function changeRole(id: string, role: Role) {
@@ -93,6 +118,7 @@ export default function AdminPanelPage() {
     try {
       const updated = await api.adminUpdateUser(id, { role });
       setSelected(updated);
+      refreshAudit();
       setUsers((list) => list.map((u) => (u.id === id ? { ...u, role } : u)));
       api.adminStats().then(setStats).catch(() => {});
     } catch (e) {
@@ -108,6 +134,7 @@ export default function AdminPanelPage() {
     try {
       const created = await api.adminCreateInvitation(inviteEmail.trim(), inviteRole);
       setLastInvite(created);
+      refreshAudit();
       setInviteEmail("");
       setInvitations(await api.adminInvitations());
     } catch (err) {
@@ -184,6 +211,37 @@ export default function AdminPanelPage() {
                     <td className="px-4 py-2 text-slate-300">{e.email || e.user_id}</td>
                     <td className="px-4 py-2 text-right tabular-nums text-slate-400">
                       {fmtDateTime(e.created_at)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* ── Auditoría ─────────────────────────────────────────────── */}
+      {auditEvents.length > 0 && (
+        <section className="mb-8">
+          <h2 className="mb-1 text-lg font-semibold text-white">Auditoría</h2>
+          <p className="mb-3 text-sm text-slate-400">
+            Acciones de administración y de seguridad: roles, borrados, invitaciones, tokens y conexiones.
+          </p>
+          <div className="card max-h-72 overflow-auto p-0">
+            <table className="w-full text-sm">
+              <tbody>
+                {auditEvents.map((e) => (
+                  <tr key={e.id} className="border-b border-ink-800 last:border-0">
+                    <td className="whitespace-nowrap px-4 py-2 tabular-nums text-slate-400">
+                      {fmtDateTime(e.created_at)}
+                    </td>
+                    <td className="px-4 py-2 text-slate-300">{e.actor_email || "—"}</td>
+                    <td className="px-4 py-2">
+                      <span className="font-mono text-xs text-slate-200">{e.action}</span>
+                    </td>
+                    <td className="px-4 py-2 text-slate-400">
+                      {e.target}
+                      {e.detail && <span className="text-slate-500"> · {e.detail}</span>}
                     </td>
                   </tr>
                 ))}
@@ -432,6 +490,61 @@ export default function AdminPanelPage() {
                 <div className="text-slate-500">Alta</div>
                 <div className="mt-0.5 text-slate-200">{fmtDate(selected.created_at)}</div>
               </div>
+            </div>
+
+            {/* Sesiones y credenciales: cerrar sesiones, tokens personales, apps OAuth. */}
+            <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500">
+              Sesiones y accesos
+            </h3>
+            <div className="mb-5 space-y-3 text-sm">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  className="btn-ghost py-1 text-sm"
+                  disabled={selected.role === "admin" && selected.id !== me?.id && !canManageAdmins}
+                  onClick={() =>
+                    confirm(`¿Cerrar todas las sesiones web de ${selected.email}?`) &&
+                    userAction(() => api.adminRevokeSessions(selected.id), "Sesiones cerradas.")
+                  }
+                >
+                  Cerrar sus sesiones
+                </button>
+                {notice && <span className="text-accent">{notice}</span>}
+              </div>
+              {connections && connections.tokens.length + connections.grants.length === 0 && (
+                <p className="text-slate-500">Sin tokens personales ni aplicaciones conectadas.</p>
+              )}
+              {connections &&
+                [
+                  ...connections.tokens.map((t) => ({
+                    key: `t${t.id}`,
+                    kind: "Token personal",
+                    name: t.name,
+                    used: t.last_used_at,
+                    revoke: () => api.adminRevokeToken(selected.id, t.id),
+                  })),
+                  ...connections.grants.map((g) => ({
+                    key: `g${g.id}`,
+                    kind: "App conectada",
+                    name: g.client_name,
+                    used: g.last_used_at,
+                    revoke: () => api.adminRevokeGrant(selected.id, g.id),
+                  })),
+                ].map((c) => (
+                  <div key={c.key} className="flex items-center justify-between rounded-md border border-ink-700 px-3 py-2">
+                    <div>
+                      <span className="text-slate-200">{c.name}</span>
+                      <span className="ml-2 text-xs text-slate-500">
+                        {c.kind} · último uso {fmtDateTime(c.used)}
+                      </span>
+                    </div>
+                    <button
+                      className="text-red-300 hover:text-red-200"
+                      onClick={() => confirm(`¿Revocar "${c.name}"?`) && userAction(c.revoke, "Acceso revocado.")}
+                    >
+                      Revocar
+                    </button>
+                  </div>
+                ))}
             </div>
 
             <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500">

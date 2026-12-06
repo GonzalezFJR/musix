@@ -6,12 +6,14 @@ from functools import lru_cache
 
 from .base import (
     ApiTokenRepository,
+    AuditRepository,
     ContactRepository,
     EventRepository,
     FolderRepository,
     InvitationRepository,
     JobRepository,
     McpLogRepository,
+    OAuthRepository,
     ProjectRepository,
     Repositories,
     ResetTokenRepository,
@@ -29,6 +31,8 @@ __all__ = [
     "InvitationRepository",
     "ApiTokenRepository",
     "McpLogRepository",
+    "OAuthRepository",
+    "AuditRepository",
     "ContactRepository",
     "StatsRepository",
     "JobRepository",

@@ -9,6 +9,7 @@ from datetime import timedelta
 
 from fastapi import APIRouter, HTTPException, status
 
+from .. import audit
 from ..config import get_settings
 from ..deps import McpUser, Repos
 from ..models import ApiToken, utcnow
@@ -51,6 +52,7 @@ def create_token(data: ApiTokenCreate, user: McpUser, repos: Repos) -> ApiTokenC
         expires_at=now + timedelta(days=data.expires_in_days) if data.expires_in_days else None,
     )
     repos.api_tokens.create(token)
+    audit.record(repos, user, "token.create", user.email, token.name)
     return ApiTokenCreated(**_read(token).model_dump(), token=secret, mcp_url=mcp_url())
 
 
@@ -60,3 +62,4 @@ def revoke_token(token_id: str, user: McpUser, repos: Repos) -> None:
     if token is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Token no encontrado")
     repos.api_tokens.delete(token)
+    audit.record(repos, user, "token.revoke", user.email, token.name)

@@ -6,10 +6,12 @@ DynamoDB single-table (app/db/dynamo.py).
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Optional, Protocol
 
 from ..models import (
     ApiToken,
+    AuditEvent,
     AudioJob,
     ContactMessage,
     Folder,
@@ -17,6 +19,10 @@ from ..models import (
     Invitation,
     LoginEvent,
     McpCall,
+    OAuthClient,
+    OAuthCode,
+    OAuthGrant,
+    OAuthRefreshToken,
     PasswordResetToken,
     Project,
     User,
@@ -88,6 +94,30 @@ class McpLogRepository(Protocol):
     def recent(self, limit: int = 100) -> list[McpCall]: ...
 
 
+class OAuthRepository(Protocol):
+    # Clientes de registro dinámico.
+    def put_client(self, client: OAuthClient) -> None: ...
+    def get_client(self, client_id: str) -> Optional[OAuthClient]: ...
+    # Códigos de autorización: `take_code` lo devuelve y lo borra de forma atómica.
+    def put_code(self, code: OAuthCode) -> None: ...
+    def take_code(self, code_hash: str) -> Optional[OAuthCode]: ...
+    # Concesiones ("aplicaciones conectadas"), por usuario.
+    def put_grant(self, grant: OAuthGrant) -> None: ...
+    def get_grant(self, user_id: str, grant_id: str) -> Optional[OAuthGrant]: ...
+    def list_grants(self, user_id: str) -> list[OAuthGrant]: ...
+    def delete_grant(self, grant: OAuthGrant) -> None: ...
+    def touch_grant(self, grant: OAuthGrant) -> None: ...  # persiste `last_used_at`
+    # Refresh tokens. `mark_refresh_used` es atómico: False si ya estaba usado.
+    def put_refresh(self, token: OAuthRefreshToken) -> None: ...
+    def get_refresh(self, token_hash: str) -> Optional[OAuthRefreshToken]: ...
+    def mark_refresh_used(self, token_hash: str, used_at: datetime) -> bool: ...
+
+
+class AuditRepository(Protocol):
+    def record(self, event: AuditEvent) -> None: ...
+    def recent(self, limit: int = 100) -> list[AuditEvent]: ...
+
+
 class ContactRepository(Protocol):
     def create(self, message: ContactMessage) -> ContactMessage: ...
     def list_recent(
@@ -127,6 +157,8 @@ class Repositories(Protocol):
     invitations: InvitationRepository
     api_tokens: ApiTokenRepository
     mcp_log: McpLogRepository
+    oauth: OAuthRepository
+    audit: AuditRepository
     contacts: ContactRepository
     stats: StatsRepository
     jobs: JobRepository

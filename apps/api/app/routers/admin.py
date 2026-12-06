@@ -4,11 +4,14 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Query, status
 
+from .. import audit
 from ..access import is_superadmin, is_superadmin_email
 from ..config import get_settings
 from ..deps import AdminUser, Repos
 from ..models import ROLES, Invitation, User, utcnow
 from ..schemas import (
+    AdminAuditEvent,
+    AdminConnections,
     AdminContactList,
     AdminMcpCall,
     AdminInvitationCreate,
@@ -21,6 +24,8 @@ from ..schemas import (
     AdminUserUpdate,
     ContactMessageRead,
     LoginEventRead,
+    ApiTokenRead,
+    GrantRead,
     ProjectSummary,
 )
 from ..security import hash_token, new_reset_token
@@ -117,11 +122,14 @@ def admin_update_user(
         if "admin" in (data.role, old_role):
             _require_superadmin_for_admin_role(admin)
         user.role = data.role
+        # Cambio de rol: sus sesiones abiertas se cierran y vuelve a entrar con el nuevo.
+        user.session_version += 1
     if data.display_name is not None:
         user.display_name = data.display_name
     repos.users.update(user)
     if data.role is not None and data.role != old_role:
         repos.stats.bump(role_deltas={old_role: -1, data.role: 1})
+        audit.record(repos, admin, "user.role", user.email, f"{old_role} → {data.role}")
     return admin_get_user(user_id, admin, repos)
 
 
@@ -138,6 +146,63 @@ def admin_delete_user(user_id: str, admin: AdminUser, repos: Repos) -> None:
         _require_superadmin_for_admin_role(admin)
     repos.users.delete(user)
     get_storage().delete_prefix(f"users/{user.id}")
+    audit.record(repos, admin, "user.delete", user.email, f"rol {user.role}, {user.project_count} proyectos")
+
+
+def _target_user(user_id: str, admin: User, repos) -> User:
+    """Usuario sobre el que actúa un admin. Actuar sobre otro admin exige superadmin."""
+    user = repos.users.get_by_id(user_id)
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Usuario no encontrado")
+    if user.role == "admin" and user.id != admin.id:
+        _require_superadmin_for_admin_role(admin)
+    return user
+
+
+@router.post("/users/{user_id}/revoke-sessions", status_code=status.HTTP_204_NO_CONTENT)
+def admin_revoke_sessions(user_id: str, admin: AdminUser, repos: Repos) -> None:
+    """Cierra todas las sesiones web del usuario (tokens y conexiones MCP aparte)."""
+    user = _target_user(user_id, admin, repos)
+    user.session_version += 1
+    repos.users.update(user)
+    audit.record(repos, admin, "user.sessions_revoked", user.email)
+
+
+@router.get("/users/{user_id}/connections", response_model=AdminConnections)
+def admin_user_connections(user_id: str, admin: AdminUser, repos: Repos) -> AdminConnections:
+    user = repos.users.get_by_id(user_id)
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Usuario no encontrado")
+    return AdminConnections(
+        tokens=[ApiTokenRead(**t.model_dump(exclude={"token_hash", "user_id"})) for t in repos.api_tokens.list_for_user(user.id)],
+        grants=[GrantRead(**g.model_dump()) for g in repos.oauth.list_grants(user.id)],
+    )
+
+
+@router.delete("/users/{user_id}/tokens/{token_id}", status_code=status.HTTP_204_NO_CONTENT)
+def admin_revoke_token(user_id: str, token_id: str, admin: AdminUser, repos: Repos) -> None:
+    user = _target_user(user_id, admin, repos)
+    token = next((t for t in repos.api_tokens.list_for_user(user.id) if t.id == token_id), None)
+    if token is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Token no encontrado")
+    repos.api_tokens.delete(token)
+    audit.record(repos, admin, "token.revoke", user.email, token.name)
+
+
+@router.delete("/users/{user_id}/grants/{grant_id}", status_code=status.HTTP_204_NO_CONTENT)
+def admin_revoke_grant(user_id: str, grant_id: str, admin: AdminUser, repos: Repos) -> None:
+    user = _target_user(user_id, admin, repos)
+    grant = repos.oauth.get_grant(user.id, grant_id)
+    if grant is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Conexión no encontrada")
+    repos.oauth.delete_grant(grant)
+    audit.record(repos, admin, "grant.revoke", user.email, grant.client_name)
+
+
+@router.get("/audit", response_model=list[AdminAuditEvent])
+def admin_audit(admin: AdminUser, repos: Repos, limit: int = Query(100, ge=1, le=500)) -> list[AdminAuditEvent]:
+    """Últimas acciones de administración y de seguridad."""
+    return [AdminAuditEvent(**e.model_dump()) for e in repos.audit.recent(limit)]
 
 
 # ── Invitaciones (única vía de alta mientras el registro esté cerrado) ──
@@ -193,6 +258,7 @@ def admin_create_invitation(
         f"(el enlace caduca en {settings.invitation_ttl_days} días).</p>"
         f"<p>Si no esperabas este mensaje, puedes ignorarlo.</p>",
     )
+    audit.record(repos, admin, "invitation.create", invitation.email, f"rol {invitation.role}")
     return AdminInvitationCreated(
         **_invitation_read(invitation).model_dump(), invite_url=invite_url, email_sent=sent
     )
@@ -201,6 +267,7 @@ def admin_create_invitation(
 @router.delete("/invitations/{email}", status_code=status.HTTP_204_NO_CONTENT)
 def admin_delete_invitation(email: str, admin: AdminUser, repos: Repos) -> None:
     repos.invitations.delete(email)
+    audit.record(repos, admin, "invitation.delete", email)
 
 
 @router.get("/contacts", response_model=AdminContactList)

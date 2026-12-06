@@ -17,6 +17,9 @@ _ph = PasswordHasher()
 # llevan; se siguen aceptando hasta que caduquen (7 días).
 TOKEN_ACCESS = "access"
 TOKEN_STATE = "state"
+# Token de acceso OAuth para el servidor MCP (audiencia = URL de /mcp). La web los
+# rechaza y /mcp rechaza los de sesión.
+TOKEN_MCP = "mcp"
 
 
 def hash_password(password: str) -> str:
@@ -34,21 +37,57 @@ def verify_password(password: str, hashed: str) -> bool:
         return False
 
 
-def create_access_token(subject: str) -> str:
+def create_access_token(subject: str, session_version: int = 0) -> str:
+    """Token de sesión web. `ver` es la `session_version` del usuario al emitirlo:
+    si después se incrementa, el token deja de valer (ver `deps.get_current_user`)."""
     expire = datetime.now(timezone.utc) + timedelta(minutes=settings.access_token_expire_minutes)
-    payload = {"sub": subject, "exp": expire, "typ": TOKEN_ACCESS}
+    payload = {"sub": subject, "exp": expire, "typ": TOKEN_ACCESS, "ver": int(session_version)}
     return jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
 
 
-def decode_token(token: str) -> str | None:
-    """Devuelve el `sub` de un token de SESIÓN válido (o None)."""
+def session_token(user) -> str:
+    return create_access_token(user.id, user.session_version)
+
+
+def decode_token(token: str) -> dict | None:
+    """Payload de un token de SESIÓN válido (o None). Los emitidos antes de existir
+    `ver` cuentan como versión 0."""
     try:
         payload = jwt.decode(token, settings.secret_key, algorithms=[settings.algorithm])
     except jwt.PyJWTError:
         return None
-    if payload.get("typ", TOKEN_ACCESS) != TOKEN_ACCESS:
+    if payload.get("typ", TOKEN_ACCESS) != TOKEN_ACCESS or not payload.get("sub"):
         return None
-    return payload.get("sub")
+    return payload
+
+
+def create_mcp_token(*, subject: str, grant_id: str, client_id: str, scopes: list[str],
+                     audience: str, issuer: str, minutes: int) -> str:
+    now = datetime.now(timezone.utc)
+    payload = {
+        "typ": TOKEN_MCP,
+        "iss": issuer,
+        "aud": audience,
+        "sub": subject,
+        "gid": grant_id,
+        "client_id": client_id,
+        "scope": " ".join(scopes),
+        "iat": now,
+        "exp": now + timedelta(minutes=minutes),
+    }
+    return jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
+
+
+def decode_mcp_token(token: str, *, audience: str, issuer: str) -> dict | None:
+    try:
+        payload = jwt.decode(
+            token, settings.secret_key, algorithms=[settings.algorithm],
+            audience=audience, issuer=issuer,
+            options={"require": ["exp", "aud", "iss", "sub"]},
+        )
+    except jwt.PyJWTError:
+        return None
+    return payload if payload.get("typ") == TOKEN_MCP and payload.get("gid") else None
 
 
 def new_reset_token() -> str:

@@ -22,6 +22,7 @@ from typing import Optional
 
 from ..models import (
     ApiToken,
+    AuditEvent,
     AudioJob,
     ContactMessage,
     Folder,
@@ -29,6 +30,10 @@ from ..models import (
     Invitation,
     LoginEvent,
     McpCall,
+    OAuthClient,
+    OAuthCode,
+    OAuthGrant,
+    OAuthRefreshToken,
     PasswordResetToken,
     Project,
     User,
@@ -52,6 +57,7 @@ CREATE TABLE IF NOT EXISTS users (
     preferences   TEXT NOT NULL DEFAULT '{}',
     google_sub    TEXT UNIQUE,
     project_count INTEGER NOT NULL DEFAULT 0,
+    session_version INTEGER NOT NULL DEFAULT 0,
     created_at    TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS folders (
@@ -122,6 +128,31 @@ CREATE TABLE IF NOT EXISTS mcp_calls (
     duration_ms INTEGER NOT NULL DEFAULT 0,
     chars       INTEGER NOT NULL DEFAULT 0,
     created_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oauth_clients (
+    client_id  TEXT PRIMARY KEY,
+    data       TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oauth_codes (
+    code_hash  TEXT PRIMARY KEY,
+    data       TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oauth_grants (
+    id         TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    data       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS oauth_grants_user ON oauth_grants (user_id);
+CREATE TABLE IF NOT EXISTS oauth_refresh (
+    token_hash TEXT PRIMARY KEY,
+    grant_id   TEXT NOT NULL,
+    used_at    TEXT,
+    data       TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit_events (
+    id         TEXT PRIMARY KEY,
+    data       TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS contacts (
     id         TEXT PRIMARY KEY,
@@ -210,6 +241,7 @@ class _UserRepository:
             preferences=json.loads(prefs) if prefs else {},
             google_sub=r["google_sub"],
             project_count=int(r["project_count"] or 0),
+            session_version=int(r["session_version"] or 0),
             created_at=_dt(r["created_at"]),
         )
 
@@ -230,6 +262,7 @@ class _UserRepository:
             "preferences": json.dumps(u.preferences or {}),
             "google_sub": u.google_sub,
             "project_count": int(u.project_count or 0),
+            "session_version": int(u.session_version or 0),
             "created_at": _iso(u.created_at),
         }
 
@@ -261,10 +294,12 @@ class _UserRepository:
                 self._db.conn.execute(
                     """INSERT INTO users (id, email, email_key, hashed_password,
                         display_name, role, author_name, first_name, last_name,
-                        location, theme, preferences, google_sub, project_count, created_at)
+                        location, theme, preferences, google_sub, project_count,
+                        session_version, created_at)
                        VALUES (:id, :email, :email_key, :hashed_password, :display_name,
                         :role, :author_name, :first_name, :last_name, :location, :theme,
-                        :preferences, :google_sub, :project_count, :created_at)""",
+                        :preferences, :google_sub, :project_count, :session_version,
+                        :created_at)""",
                     params,
                 )
             except sqlite3.IntegrityError as exc:
@@ -283,7 +318,8 @@ class _UserRepository:
                         role=:role, author_name=:author_name, first_name=:first_name,
                         last_name=:last_name, location=:location, theme=:theme,
                         preferences=:preferences, google_sub=:google_sub,
-                        project_count=:project_count, created_at=:created_at
+                        project_count=:project_count, session_version=:session_version,
+                        created_at=:created_at
                        WHERE id=:id""",
                     params,
                 )
@@ -297,6 +333,7 @@ class _UserRepository:
             self._db.conn.execute("DELETE FROM folders WHERE owner_id = ?", (user.id,))
             self._db.conn.execute("DELETE FROM login_events WHERE user_id = ?", (user.id,))
             self._db.conn.execute("DELETE FROM api_tokens WHERE user_id = ?", (user.id,))
+            self._db.conn.execute("DELETE FROM oauth_grants WHERE user_id = ?", (user.id,))
             self._db.conn.execute("DELETE FROM users WHERE id = ?", (user.id,))
             self._db.bump(
                 user_delta=-1,
@@ -661,6 +698,101 @@ class _McpLogRepository:
         ]
 
 
+class _OAuthRepository:
+    def __init__(self, db: "_Db"):
+        self._db = db
+
+    def _exec(self, sql: str, params: tuple) -> None:
+        with self._db.lock, self._db.conn:
+            self._db.conn.execute(sql, params)
+
+    def _one(self, sql: str, params: tuple):
+        with self._db.lock:
+            return self._db.conn.execute(sql, params).fetchone()
+
+    def put_client(self, client: OAuthClient) -> None:
+        self._exec("INSERT OR REPLACE INTO oauth_clients (client_id, data) VALUES (?, ?)",
+                   (client.client_id, client.model_dump_json()))
+
+    def get_client(self, client_id: str) -> Optional[OAuthClient]:
+        row = self._one("SELECT data FROM oauth_clients WHERE client_id = ?", (client_id,))
+        return OAuthClient.model_validate_json(row["data"]) if row else None
+
+    def put_code(self, code: OAuthCode) -> None:
+        self._exec("INSERT INTO oauth_codes (code_hash, data) VALUES (?, ?)",
+                   (code.code_hash, code.model_dump_json()))
+
+    def take_code(self, code_hash: str) -> Optional[OAuthCode]:
+        with self._db.lock, self._db.conn:
+            row = self._db.conn.execute(
+                "SELECT data FROM oauth_codes WHERE code_hash = ?", (code_hash,)
+            ).fetchone()
+            if row is None:
+                return None
+            self._db.conn.execute("DELETE FROM oauth_codes WHERE code_hash = ?", (code_hash,))
+        return OAuthCode.model_validate_json(row["data"])
+
+    def put_grant(self, grant: OAuthGrant) -> None:
+        self._exec("INSERT OR REPLACE INTO oauth_grants (id, user_id, created_at, data) VALUES (?, ?, ?, ?)",
+                   (grant.id, grant.user_id, _iso(grant.created_at), grant.model_dump_json()))
+
+    def get_grant(self, user_id: str, grant_id: str) -> Optional[OAuthGrant]:
+        row = self._one("SELECT data FROM oauth_grants WHERE id = ? AND user_id = ?", (grant_id, user_id))
+        return OAuthGrant.model_validate_json(row["data"]) if row else None
+
+    def list_grants(self, user_id: str) -> list[OAuthGrant]:
+        with self._db.lock:
+            rows = self._db.conn.execute(
+                "SELECT data FROM oauth_grants WHERE user_id = ? ORDER BY created_at DESC", (user_id,)
+            ).fetchall()
+        return [OAuthGrant.model_validate_json(r["data"]) for r in rows]
+
+    def delete_grant(self, grant: OAuthGrant) -> None:
+        with self._db.lock, self._db.conn:
+            self._db.conn.execute("DELETE FROM oauth_grants WHERE id = ?", (grant.id,))
+            self._db.conn.execute("DELETE FROM oauth_refresh WHERE grant_id = ?", (grant.id,))
+
+    def touch_grant(self, grant: OAuthGrant) -> None:
+        self._exec("UPDATE oauth_grants SET data = ? WHERE id = ?", (grant.model_dump_json(), grant.id))
+
+    def put_refresh(self, token: OAuthRefreshToken) -> None:
+        self._exec("INSERT INTO oauth_refresh (token_hash, grant_id, used_at, data) VALUES (?, ?, NULL, ?)",
+                   (token.token_hash, token.grant_id, token.model_dump_json(exclude={"used_at"})))
+
+    def get_refresh(self, token_hash: str) -> Optional[OAuthRefreshToken]:
+        row = self._one("SELECT used_at, data FROM oauth_refresh WHERE token_hash = ?", (token_hash,))
+        if row is None:
+            return None
+        token = OAuthRefreshToken.model_validate_json(row["data"])
+        token.used_at = _dt(row["used_at"])
+        return token
+
+    def mark_refresh_used(self, token_hash: str, used_at: datetime) -> bool:
+        with self._db.lock, self._db.conn:
+            cur = self._db.conn.execute(
+                "UPDATE oauth_refresh SET used_at = ? WHERE token_hash = ? AND used_at IS NULL",
+                (_iso(used_at), token_hash),
+            )
+        return cur.rowcount == 1
+
+
+class _AuditRepository:
+    def __init__(self, db: "_Db"):
+        self._db = db
+
+    def record(self, event: AuditEvent) -> None:
+        with self._db.lock, self._db.conn:
+            self._db.conn.execute("INSERT INTO audit_events (id, data) VALUES (?, ?)",
+                                  (event.id, event.model_dump_json()))
+
+    def recent(self, limit: int = 100) -> list[AuditEvent]:
+        with self._db.lock:
+            rows = self._db.conn.execute(
+                "SELECT data FROM audit_events ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [AuditEvent.model_validate_json(r["data"]) for r in rows]
+
+
 class _ContactRepository:
     def __init__(self, db: "_Db"):
         self._db = db
@@ -869,7 +1001,11 @@ class _Db:
             self._migrate()
 
     def _migrate(self) -> None:
-        """Ajusta BDs creadas con el esquema anterior (roles free/invited)."""
+        """Ajusta BDs creadas con esquemas anteriores."""
+        user_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(users)")}
+        if "session_version" not in user_cols:
+            self.conn.execute("ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0")
+        # Roles antiguos free/invited → standard.
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(stats)")}
         if "users_standard" not in cols:
             self.conn.execute("ALTER TABLE stats ADD COLUMN users_standard INTEGER NOT NULL DEFAULT 0")
@@ -914,6 +1050,8 @@ class SqliteRepositories:
         self.invitations = _InvitationRepository(db)
         self.api_tokens = _ApiTokenRepository(db)
         self.mcp_log = _McpLogRepository(db)
+        self.oauth = _OAuthRepository(db)
+        self.audit = _AuditRepository(db)
         self.contacts = _ContactRepository(db)
         self.stats = _StatsRepository(db)
         self.jobs = _JobRepository(db)

@@ -18,6 +18,7 @@ const EditorPage = lazy(() => import("./pages/EditorPage"));
 const ForgotPasswordPage = lazy(() => import("./pages/ForgotPasswordPage"));
 const GuestEditorPage = lazy(() => import("./pages/GuestEditorPage"));
 const InvitePage = lazy(() => import("./pages/InvitePage"));
+const OAuthAuthorizePage = lazy(() => import("./pages/OAuthAuthorizePage"));
 const RegisterPage = lazy(() => import("./pages/RegisterPage"));
 const ResetPasswordPage = lazy(() => import("./pages/ResetPasswordPage"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
@@ -71,6 +72,8 @@ export default function App() {
       <Route path="/try" element={<GuestEditorPage />} />
       <Route path="/contact" element={<ContactPage />} />
       <Route path="/auth/callback" element={<AuthCallbackPage />} />
+      {/* Consentimiento OAuth de clientes MCP (pide login si hace falta). */}
+      <Route path="/oauth/authorize" element={<OAuthAuthorizePage />} />
 
       {/* Protegidas */}
       <Route

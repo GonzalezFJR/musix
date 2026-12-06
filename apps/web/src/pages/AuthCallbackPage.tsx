@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { useAuth } from "../auth/AuthContext";
+import { takeReturnTo } from "../lib/returnTo";
 
 /** Recibe el token del redirect de Google (`/auth/callback#access_token=…`). */
 export default function AuthCallbackPage() {
@@ -17,7 +18,7 @@ export default function AuthCallbackPage() {
       return;
     }
     adoptToken(token)
-      .then(() => navigate("/", { replace: true }))
+      .then(() => navigate(takeReturnTo(), { replace: true }))
       .catch(() => setError(true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

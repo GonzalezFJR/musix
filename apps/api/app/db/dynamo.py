@@ -17,6 +17,11 @@ Tipos de item (atributo `type`):
   invitation      pk=INVITE#{email}       sk=INVITE       (TTL nativo; GSI1 "INVITES")
   api_token       pk=PAT#{hash}           sk=PAT          (GSI1 "PATS#{uid}"; TTL si caduca)
   mcp_call        pk=MCPLOG               sk={ulid}       (TTL nativo)
+  oauth_client    pk=OCLIENT#{client_id}  sk=CLIENT       (TTL: caduca si no se usa)
+  oauth_code      pk=OCODE#{hash}         sk=CODE         (TTL nativo; minutos)
+  oauth_grant     pk=USER#{uid}           sk=GRANT#{id}
+  oauth_refresh   pk=ORT#{hash}           sk=RT           (TTL nativo)
+  audit           pk=AUDIT                sk={ulid}       (TTL nativo)
   contact         pk=CONTACT              sk=MSG#{ulid}
   stats           pk=STATS                sk=GLOBAL       (contadores ADD)
 """
@@ -25,6 +30,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 from datetime import datetime
 from decimal import Decimal
 from functools import lru_cache
@@ -35,6 +41,7 @@ from boto3.dynamodb.conditions import Attr, Key
 from ..config import get_settings
 from ..models import (
     ApiToken,
+    AuditEvent,
     AudioJob,
     ContactMessage,
     Folder,
@@ -42,6 +49,10 @@ from ..models import (
     Invitation,
     LoginEvent,
     McpCall,
+    OAuthClient,
+    OAuthCode,
+    OAuthGrant,
+    OAuthRefreshToken,
     PasswordResetToken,
     Project,
     User,
@@ -117,6 +128,7 @@ def _user_item(u: User) -> dict:
         "theme": u.theme,
         "preferences": json.dumps(u.preferences or {}),
         "project_count": int(u.project_count or 0),
+        "session_version": int(u.session_version or 0),
         "created_at": _iso(u.created_at),
     }
     if u.google_sub:
@@ -140,6 +152,7 @@ def _user_from_item(it: dict) -> User:
         preferences=json.loads(prefs) if isinstance(prefs, str) else (prefs or {}),
         google_sub=it.get("google_sub"),
         project_count=_int(it.get("project_count", 0)),
+        session_version=_int(it.get("session_version", 0)),
         created_at=_dt(it.get("created_at")),
     )
 
@@ -649,6 +662,151 @@ class _DynamoMcpLogRepository:
         ]
 
 
+# ── OAuth y auditoría ────────────────────────────────────────────
+# Los modelos viajan como JSON en `data`; fuera quedan solo las claves y lo que hace
+# falta para condiciones atómicas o TTL.
+_CLIENT_TTL_DAYS = 180
+_AUDIT_TTL_DAYS = 365
+
+
+def _ttl(dt: datetime) -> int:
+    return int(dt.timestamp())
+
+
+class _DynamoOAuthRepository:
+    def __init__(self, table):
+        self._t = table
+
+    # Clientes
+    def put_client(self, client: OAuthClient) -> None:
+        self._t.put_item(
+            Item={
+                "pk": f"OCLIENT#{client.client_id}",
+                "sk": "CLIENT",
+                "type": "oauth_client",
+                "data": client.model_dump_json(),
+                # Se vuelve a guardar en cada autorización: solo caducan los que no se usan.
+                "ttl": int(time.time()) + _CLIENT_TTL_DAYS * 86400,
+            }
+        )
+
+    def get_client(self, client_id: str) -> Optional[OAuthClient]:
+        it = self._t.get_item(Key={"pk": f"OCLIENT#{client_id}", "sk": "CLIENT"}).get("Item")
+        return OAuthClient.model_validate_json(it["data"]) if it else None
+
+    # Códigos
+    def put_code(self, code: OAuthCode) -> None:
+        self._t.put_item(
+            Item={
+                "pk": f"OCODE#{code.code_hash}",
+                "sk": "CODE",
+                "type": "oauth_code",
+                "data": code.model_dump_json(),
+                "ttl": _ttl(code.expires_at),
+            }
+        )
+
+    def take_code(self, code_hash: str) -> Optional[OAuthCode]:
+        # Borrar devolviendo el item: dos canjes simultáneos no pueden obtenerlo ambos.
+        resp = self._t.delete_item(Key={"pk": f"OCODE#{code_hash}", "sk": "CODE"}, ReturnValues="ALL_OLD")
+        it = resp.get("Attributes")
+        return OAuthCode.model_validate_json(it["data"]) if it else None
+
+    # Concesiones
+    def put_grant(self, grant: OAuthGrant) -> None:
+        self._t.put_item(
+            Item={
+                "pk": f"USER#{grant.user_id}",
+                "sk": f"GRANT#{grant.id}",
+                "type": "oauth_grant",
+                "data": grant.model_dump_json(),
+            }
+        )
+
+    def get_grant(self, user_id: str, grant_id: str) -> Optional[OAuthGrant]:
+        it = self._t.get_item(
+            Key={"pk": f"USER#{user_id}", "sk": f"GRANT#{grant_id}"}, ConsistentRead=True
+        ).get("Item")
+        return OAuthGrant.model_validate_json(it["data"]) if it else None
+
+    def list_grants(self, user_id: str) -> list[OAuthGrant]:
+        items = _query_all(
+            self._t,
+            KeyConditionExpression=Key("pk").eq(f"USER#{user_id}") & Key("sk").begins_with("GRANT#"),
+        )
+        grants = [OAuthGrant.model_validate_json(it["data"]) for it in items]
+        return sorted(grants, key=lambda g: g.created_at, reverse=True)
+
+    def delete_grant(self, grant: OAuthGrant) -> None:
+        self._t.delete_item(Key={"pk": f"USER#{grant.user_id}", "sk": f"GRANT#{grant.id}"})
+
+    def touch_grant(self, grant: OAuthGrant) -> None:
+        try:
+            self._t.put_item(
+                Item={
+                    "pk": f"USER#{grant.user_id}",
+                    "sk": f"GRANT#{grant.id}",
+                    "type": "oauth_grant",
+                    "data": grant.model_dump_json(),
+                },
+                ConditionExpression=Attr("pk").exists(),  # no resucitar una revocada
+            )
+        except self._t.meta.client.exceptions.ConditionalCheckFailedException:
+            pass
+
+    # Refresh tokens
+    def put_refresh(self, token: OAuthRefreshToken) -> None:
+        self._t.put_item(
+            Item={
+                "pk": f"ORT#{token.token_hash}",
+                "sk": "RT",
+                "type": "oauth_refresh",
+                "data": token.model_dump_json(exclude={"used_at"}),
+                "ttl": _ttl(token.expires_at),
+            }
+        )
+
+    def get_refresh(self, token_hash: str) -> Optional[OAuthRefreshToken]:
+        it = self._t.get_item(Key={"pk": f"ORT#{token_hash}", "sk": "RT"}, ConsistentRead=True).get("Item")
+        if not it:
+            return None
+        token = OAuthRefreshToken.model_validate_json(it["data"])
+        token.used_at = _dt(it.get("used_at"))
+        return token
+
+    def mark_refresh_used(self, token_hash: str, used_at: datetime) -> bool:
+        try:
+            self._t.update_item(
+                Key={"pk": f"ORT#{token_hash}", "sk": "RT"},
+                UpdateExpression="SET used_at = :u",
+                ConditionExpression=Attr("pk").exists() & Attr("used_at").not_exists(),
+                ExpressionAttributeValues={":u": _iso(used_at)},
+            )
+            return True
+        except self._t.meta.client.exceptions.ConditionalCheckFailedException:
+            return False
+
+
+class _DynamoAuditRepository:
+    def __init__(self, table):
+        self._t = table
+
+    def record(self, event: AuditEvent) -> None:
+        self._t.put_item(
+            Item={
+                "pk": "AUDIT",
+                "sk": event.id,
+                "type": "audit",
+                "data": event.model_dump_json(),
+                "ttl": _ttl(event.created_at) + _AUDIT_TTL_DAYS * 86400,
+            }
+        )
+
+    def recent(self, limit: int = 100) -> list[AuditEvent]:
+        resp = self._t.query(KeyConditionExpression=Key("pk").eq("AUDIT"), ScanIndexForward=False, Limit=limit)
+        return [AuditEvent.model_validate_json(it["data"]) for it in resp.get("Items", [])]
+
+
 # ── Contacto ─────────────────────────────────────────────────────
 class _DynamoContactRepository:
     def __init__(self, table):
@@ -897,6 +1055,8 @@ class DynamoRepositories:
         self.invitations = _DynamoInvitationRepository(table)
         self.api_tokens = _DynamoApiTokenRepository(table)
         self.mcp_log = _DynamoMcpLogRepository(table)
+        self.oauth = _DynamoOAuthRepository(table)
+        self.audit = _DynamoAuditRepository(table)
         self.contacts = _DynamoContactRepository(table)
         self.stats = _DynamoStatsRepository(table)
         self.jobs = _DynamoJobRepository(table)

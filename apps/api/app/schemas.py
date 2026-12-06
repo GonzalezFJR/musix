@@ -358,3 +358,32 @@ class AdminMcpCall(BaseModel):
     duration_ms: int
     chars: int
     created_at: datetime
+
+
+class AdminAuditEvent(BaseModel):
+    id: str
+    actor_id: str
+    actor_email: str
+    action: str
+    target: str
+    detail: str
+    created_at: datetime
+
+
+class GrantRead(BaseModel):
+    """Aplicación conectada por OAuth (lo que ve el usuario en Ajustes)."""
+
+    id: str
+    client_id: str
+    client_name: str
+    client_uri: str
+    scopes: list[str]
+    created_at: datetime
+    last_used_at: Optional[datetime] = None
+
+
+class AdminConnections(BaseModel):
+    """Tokens personales y aplicaciones conectadas (OAuth) de un usuario."""
+
+    tokens: list[ApiTokenRead]
+    grants: list[GrantRead]

@@ -67,6 +67,11 @@ class User(BaseModel):
     # Nº de proyectos (contador denormalizado, mantenido al crear/borrar proyectos).
     project_count: int = 0
 
+    # Versión de las sesiones web: va dentro de cada JWT de sesión y se incrementa
+    # para invalidarlas todas (cambio de contraseña, cambio de rol, "cerrar sesión en
+    # todos los dispositivos").
+    session_version: int = 0
+
     created_at: datetime = Field(default_factory=utcnow)
 
     @field_validator("role", mode="before")
@@ -128,6 +133,77 @@ class McpCall(BaseModel):
     duration_ms: int = 0
     # Tamaño de la respuesta en caracteres (≈ 4 por token): para vigilar el coste.
     chars: int = 0
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+# ── OAuth 2.1 (clientes MCP como Claude.ai o ChatGPT) ───────────────
+class OAuthClient(BaseModel):
+    """Cliente registrado por registro dinámico (RFC 7591).
+
+    Los clientes que se identifican con una URL (Client ID Metadata Document) no se
+    guardan: su documento se descarga y se cachea al usarlos.
+    """
+
+    client_id: str
+    client_name: str = ""
+    client_uri: str = ""
+    logo_uri: str = ""
+    redirect_uris: list[str] = Field(default_factory=list)
+    # "none" (cliente público, PKCE) | "client_secret_post" | "client_secret_basic"
+    token_endpoint_auth_method: str = "none"
+    secret_hash: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class OAuthCode(BaseModel):
+    """Código de autorización: de un solo uso y de vida muy corta. Se guarda su hash."""
+
+    code_hash: str
+    user_id: str
+    client_id: str
+    client_name: str = ""
+    redirect_uri: str
+    code_challenge: str
+    scopes: list[str]
+    resource: str
+    expires_at: datetime
+
+
+class OAuthGrant(BaseModel):
+    """"Aplicación conectada": el permiso que un usuario dio a un cliente. Revocarla
+    invalida al instante sus tokens de acceso y de refresco."""
+
+    id: str = Field(default_factory=new_id)
+    user_id: str
+    client_id: str
+    client_name: str = ""
+    client_uri: str = ""
+    scopes: list[str]
+    created_at: datetime = Field(default_factory=utcnow)
+    last_used_at: Optional[datetime] = None
+
+
+class OAuthRefreshToken(BaseModel):
+    """Refresh token opaco (se guarda su hash). Se rota en cada uso: presentar uno ya
+    usado revoca la concesión entera (indicio de robo)."""
+
+    token_hash: str
+    grant_id: str
+    user_id: str
+    client_id: str
+    expires_at: datetime
+    used_at: Optional[datetime] = None
+
+
+class AuditEvent(BaseModel):
+    """Acción administrativa o de seguridad (quién hizo qué a quién)."""
+
+    id: str = Field(default_factory=new_id)
+    actor_id: str = ""
+    actor_email: str = ""
+    action: str
+    target: str = ""
+    detail: str = ""
     created_at: datetime = Field(default_factory=utcnow)
 
 

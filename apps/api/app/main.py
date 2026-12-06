@@ -9,7 +9,7 @@ from starlette.routing import Route
 
 from .config import get_settings
 from .database import init_db
-from .routers import admin, audio, auth, contact, folders, instruments, projects, render, score, tokens
+from .routers import admin, audio, auth, contact, folders, instruments, oauth, projects, render, score, tokens
 from .schemas import PublicConfig
 from .storage import get_storage
 from .storage.caching import CachingStorage
@@ -81,6 +81,7 @@ app.include_router(render.router)
 app.include_router(instruments.router)
 app.include_router(admin.router)
 app.include_router(tokens.router)
+app.include_router(oauth.router)
 if mcp_endpoint is not None:
     # `/mcp` y `/.well-known/oauth-protected-resource/mcp` (RFC 9728).
     for path in mcp_endpoint.paths:

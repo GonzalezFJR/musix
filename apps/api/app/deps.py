@@ -59,12 +59,13 @@ def get_current_user(
     )
     if not token:
         raise credentials_exc
-    subject = decode_token(token)
-    if subject is None:
+    payload = decode_token(token)
+    if payload is None:
         raise credentials_exc
-    # `subject` es el id del usuario (ULID).
-    user = repos.users.get_by_id(subject)
-    if user is None:
+    # `sub` es el id del usuario (ULID).
+    user = repos.users.get_by_id(payload["sub"])
+    # Sesión revocada: se cambió la contraseña o el rol, o se cerraron todas.
+    if user is None or int(payload.get("ver", 0)) != user.session_version:
         raise credentials_exc
     return user
 

@@ -5,8 +5,9 @@ sidecar `score-engine`. Musix no hace inferencia: el modelo lo pone el cliente d
 usuario (Claude Code, Claude, ChatGPT…) y aquí solo se exponen herramientas.
 
   • Transporte: Streamable HTTP en `/mcp`, sin estado y con respuestas JSON.
-  • Autenticación: `Authorization: Bearer mu6_pat_…` (token personal creado en
-    Ajustes). Sin token válido → 401 con `WWW-Authenticate` (RFC 9728).
+  • Autenticación: `Authorization: Bearer …` con un token personal (`mu6_pat_…`,
+    creado en Ajustes) o con un token OAuth emitido por Musix (`services/oauth.py`).
+    Sin token válido → 401 con `WWW-Authenticate` (RFC 9728).
   • Autorización: en CADA petición se comprueba el rol actual del usuario
     (`MCP_ROLES`), así que degradar a alguien o revocar su token corta al instante.
   • Coste acotado: nunca se devuelve una partitura entera. Se entra por
@@ -38,9 +39,9 @@ from pydantic import Field
 from .access import has_mcp_access
 from .config import get_settings
 from .db import Repositories, get_repositories
-from .models import SCOPE_PROJECTS_READ, ApiToken, Folder, McpCall, Project, User, utcnow
-from .security import PAT_PREFIX, hash_token
-from .services import score_engine, score_store
+from .models import SCOPE_PROJECTS_READ, TOKEN_SCOPES, Folder, McpCall, Project, User, utcnow
+from .security import PAT_PREFIX, decode_mcp_token, hash_token
+from .services import oauth, score_engine, score_store
 from .services.ratelimit import RateLimiter
 
 logger = logging.getLogger(__name__)
@@ -75,9 +76,51 @@ tablature (string 1 = highest-pitched) or `pitch.duration` for standard notation
 
 
 # ── Autenticación ────────────────────────────────────────────────
+def _access(token: str, user: User, *, token_id: str, token_name: str, client_id: str,
+            scopes: list[str], expires_at: Optional[int]) -> AccessToken:
+    return AccessToken(
+        token=token,
+        client_id=client_id,
+        scopes=scopes,
+        expires_at=expires_at,
+        subject=user.id,
+        # El usuario ya cargado viaja con la petición: las herramientas no lo releen.
+        claims={
+            "user": user.model_dump(mode="json", exclude={"hashed_password"}),
+            "token_id": token_id,
+            "token_name": token_name,
+        },
+    )
+
+
+def _verify_oauth(token: str) -> Optional[AccessToken]:
+    """Token de acceso OAuth: firma, `typ`, audiencia y emisor; y además, en cada
+    petición, que la concesión siga viva y el usuario conserve el acceso."""
+    payload = decode_mcp_token(token, audience=oauth.resource_url(), issuer=oauth.issuer())
+    if payload is None:
+        return None  # incluye los JWT de sesión web
+    repos = get_repositories()
+    grant = repos.oauth.get_grant(payload["sub"], payload["gid"])
+    if grant is None:
+        return None
+    user = repos.users.get_by_id(grant.user_id)
+    if user is None or not has_mcp_access(user):
+        return None
+    now = utcnow()
+    if grant.last_used_at is None or now - grant.last_used_at > _TOUCH_EVERY:
+        grant.last_used_at = now
+        try:
+            repos.oauth.touch_grant(grant)
+        except Exception:  # noqa: BLE001
+            logger.exception("No se pudo actualizar last_used_at de la conexión %s", grant.id)
+    scopes = [s for s in str(payload.get("scope", "")).split() if s in grant.scopes]
+    return _access(token, user, token_id=grant.id, token_name=grant.client_name,
+                   client_id=grant.client_id, scopes=scopes, expires_at=int(payload["exp"]))
+
+
 def _verify(token: str) -> Optional[AccessToken]:
     if not token.startswith(PAT_PREFIX):
-        return None  # los JWT de sesión web no valen aquí
+        return _verify_oauth(token)
     repos = get_repositories()
     record = repos.api_tokens.get_by_hash(hash_token(token))
     now = utcnow()
@@ -92,18 +135,9 @@ def _verify(token: str) -> Optional[AccessToken]:
             repos.api_tokens.touch(record)
         except Exception:  # noqa: BLE001 — no es motivo para rechazar la petición
             logger.exception("No se pudo actualizar last_used_at del token %s", record.id)
-    return AccessToken(
-        token=token,
-        client_id=record.id,
-        scopes=list(record.scopes),
-        expires_at=int(record.expires_at.timestamp()) if record.expires_at else None,
-        subject=user.id,
-        # El usuario ya cargado viaja con la petición: las herramientas no lo releen.
-        claims={
-            "user": user.model_dump(mode="json", exclude={"hashed_password"}),
-            "token_name": record.name,
-        },
-    )
+    return _access(token, user, token_id=record.id, token_name=record.name, client_id=record.id,
+                   scopes=list(record.scopes),
+                   expires_at=int(record.expires_at.timestamp()) if record.expires_at else None)
 
 
 class PersonalTokenVerifier:
@@ -162,7 +196,7 @@ def _call(tool: str, scope: str = SCOPE_PROJECTS_READ) -> Iterator[_Call]:
                 McpCall(
                     user_id=user.id,
                     email=user.email,
-                    token_id=access.client_id,
+                    token_id=str(access.claims.get("token_id", "")),
                     token_name=str(access.claims.get("token_name", "")),
                     tool=tool,
                     ok=not error,
@@ -230,11 +264,13 @@ def build_server() -> MCPServer:
         website_url=base,
         token_verifier=PersonalTokenVerifier(),
         auth=AuthSettings(
-            # Musix será su propio servidor de autorización (OAuth, fase M2). De
-            # momento solo se entra con token personal.
+            # Musix es su propio servidor de autorización (services/oauth.py).
             issuer_url=base,
             resource_server_url=base + MCP_PATH,
+            # La audiencia de los tokens OAuth la comprueba `_verify_oauth`.
             validate_token_resource=False,
+            # Se anuncian en los metadatos del recurso; todo token debe tenerlos.
+            required_scopes=list(TOKEN_SCOPES),
         ),
     )
 

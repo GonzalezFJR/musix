@@ -24,7 +24,7 @@ from ..schemas import (
     UserRead,
 )
 from ..security import (
-    create_access_token,
+    session_token,
     hash_password,
     new_reset_token,
     sign_state,
@@ -123,7 +123,7 @@ def login(
         )
     login_limiter.reset(*keys)
     repos.events.record_login(LoginEvent(user_id=user.id, email=user.email, ip=ip))
-    return Token(access_token=create_access_token(user.id))
+    return Token(access_token=session_token(user))
 
 
 @router.get("/me", response_model=UserRead)
@@ -178,7 +178,7 @@ def accept_invitation(data: InvitationAccept, request: Request, repos: Repos) ->
     repos.events.record_login(
         LoginEvent(user_id=user.id, email=user.email, ip=client_ip(request))
     )
-    return Token(access_token=create_access_token(user.id))
+    return Token(access_token=session_token(user))
 
 
 # ── Recuperación de contraseña ───────────────────────────────────
@@ -220,9 +220,20 @@ def reset_password(data: ResetPasswordRequest, request: Request, repos: Repos) -
     if user is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Enlace inválido")
     user.hashed_password = hash_password(data.password)
+    # Nueva contraseña: las sesiones abiertas con la anterior dejan de valer.
+    user.session_version += 1
     repos.users.update(user)
     repos.reset_tokens.delete(data.token)
     return {"ok": True}
+
+
+@router.post("/logout-all", response_model=Token)
+def logout_all(user: CurrentUser, repos: Repos) -> Token:
+    """Cierra la sesión en todos los dispositivos. Devuelve un token nuevo para que
+    este navegador siga dentro."""
+    user.session_version += 1
+    repos.users.update(user)
+    return Token(access_token=session_token(user))
 
 
 # ── Google OAuth2 (Authorization Code) ───────────────────────────
@@ -288,7 +299,7 @@ def google_callback(code: str, state: str, repos: Repos) -> RedirectResponse:
         return _login_error(exc.code)
 
     repos.events.record_login(LoginEvent(user_id=user.id, email=user.email))
-    jwt_token = create_access_token(user.id)
+    jwt_token = session_token(user)
     return RedirectResponse(
         f"{settings.public_base_url.rstrip('/')}/auth/callback#access_token={jwt_token}"
     )
