@@ -82,7 +82,7 @@ export default function RegionPanel({
       style={vertical ? { width: size } : { height: size }}
       className={`flex shrink-0 bg-ink-800/50 ${
         vertical
-          ? `flex-col overflow-y-auto ${side === "left" ? "border-r" : "border-l"} border-ink-600`
+          ? `min-h-0 flex-col overflow-hidden ${side === "left" ? "border-r" : "border-l"} border-ink-600`
           : "flex-row overflow-x-auto overflow-y-hidden border-t border-ink-600"
       }`}
     >
@@ -100,7 +100,7 @@ export default function RegionPanel({
       <div
         className={
           vertical
-            ? "flex flex-1 flex-col divide-y divide-ink-700"
+            ? "flex min-h-0 flex-1 flex-col divide-y divide-ink-700"
             : "flex min-w-0 flex-1 flex-row divide-x divide-ink-700"
         }
       >

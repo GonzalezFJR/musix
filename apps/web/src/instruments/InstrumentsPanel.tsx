@@ -69,14 +69,15 @@ export default function InstrumentsPanel(p: Props) {
     <div className="relative flex items-center">
       <Tooltip label="Instrumentos (I)" desc="Muestra el piano, la guitarra, la flauta… tocando la partitura.">
         <button
-          className={`flex h-8 items-center gap-1.5 rounded-l-md px-2 text-xs font-medium transition-colors disabled:opacity-40 ${
+          aria-label="Instrumentos"
+          className={`flex h-8 w-8 items-center justify-center rounded-l-md text-xs font-medium transition-colors disabled:opacity-40 ${
             p.open ? "bg-accent text-ink-900" : "text-slate-300 hover:bg-ink-600"
           }`}
           onClick={p.onToggle}
           disabled={p.disabled}
           aria-pressed={p.open}
         >
-          <Icon name="instruments" size={16} /> Instrumentos
+          <Icon name="instruments" size={16} />
         </button>
       </Tooltip>
       <button

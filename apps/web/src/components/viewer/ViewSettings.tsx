@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import Icon from "../ui/Icon";
+import Toggle from "../ui/Toggle";
 import Popover, { OptionGroup } from "./Popover";
 import {
   BLOCK_LABELS,
@@ -167,6 +168,32 @@ export default function ViewSettings({ view, onChange, layout, onLayoutChange, d
           step={10}
           onChange={(barWidth) => set({ barWidth })}
           hint="Caben tantos compases como permita el ancho; se reparten la línea entera."
+        />
+      )}
+
+      {!isLyrics && (
+        <div className="mb-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-slate-400">Alinear barras de compás</span>
+            <Toggle checked={view.alignBars} onChange={(alignBars) => set({ alignBars })} />
+          </div>
+          {view.alignBars && (
+            <p className="mt-1 text-[11px] leading-snug text-slate-500">
+              Todos los compases miden lo mismo y las barras quedan en columna.
+              {view.alignment === "normal" && " Con «Automático» caben los que permita el ancho de compás."}
+            </p>
+          )}
+        </div>
+      )}
+
+      {!isLyrics && view.alignBars && view.alignment === "normal" && (
+        <RangeRow
+          label="Ancho de compás"
+          value={view.barWidth}
+          min={BAR_WIDTH.min}
+          max={BAR_WIDTH.max}
+          step={10}
+          onChange={(barWidth) => set({ barWidth })}
         />
       )}
 

@@ -97,6 +97,7 @@ import {
   pageDims,
   saveLayout,
   saveView,
+  REGION_OPTIONS,
   type BlockId,
   type LayoutConfig,
   type Region,
@@ -1042,10 +1043,11 @@ export default function ScoreViewer({
   }, []);
   // Compases por línea en uso (-1 = automático). «Por ancho»: los que quepan con el
   // ancho de compás pedido; el reparto lo hace AlphaTab estirándolos a toda la línea.
+  // Alinear barras exige un número fijo: en «Automático» se usa el ancho de compás.
   const barsPerRow =
     view.alignment === "ordered"
       ? view.barsPerRow
-      : view.alignment === "width" && canvasW > 0
+      : (view.alignment === "width" || view.alignBars) && canvasW > 0
         ? Math.max(1, Math.floor(canvasW / view.barWidth))
         : -1;
   // Ajustes de vista.
@@ -1055,10 +1057,12 @@ export default function ScoreViewer({
     const d = api.settings.display;
     d.layoutMode = alphaTab.LayoutMode.Page;
     d.barsPerRow = barsPerRow;
+    d.systemsLayoutMode =
+      view.alignBars && barsPerRow > 0 ? alphaTab.SystemsLayoutMode.UniformBars : alphaTab.SystemsLayoutMode.Automatic;
     api.updateSettings();
     api.render();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view.mode, view.frame, view.frameWidth, view.orientation, barsPerRow, hasScore]);
+  }, [view.mode, view.frame, view.frameWidth, view.orientation, view.alignBars, barsPerRow, hasScore]);
   // Persistencia de vista y disposición (sobreviven a recargas).
   useEffect(() => saveView(view), [view]);
   useEffect(() => saveLayout(layout), [layout]);
@@ -5000,7 +5004,32 @@ export default function ScoreViewer({
       <div className="mb-1 flex items-center justify-between gap-2">
         <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Pistas</h4>
         <div className="flex items-center gap-2">
-          <span className="text-[10px] text-slate-600">{selectedTracks.size}/{tracks.length} visibles</span>
+          <Tooltip label="Colocar el panel de pistas" desc="Izquierda, derecha o abajo">
+            <button
+              aria-label="Colocar el panel de pistas"
+              className="flex h-6 w-6 items-center justify-center rounded text-slate-500 hover:bg-ink-600 hover:text-slate-200"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                const place = (region: Region) => setLayout({ ...layout, placement: { ...layout.placement, tracks: region } });
+                setCtxMenu({
+                  x: r.left,
+                  y: r.bottom + 4,
+                  title: "Panel de pistas",
+                  items: REGION_OPTIONS.map((o) => ({
+                    kind: "item" as const,
+                    id: `tracks.place.${o.value}`,
+                    label: o.value === "hidden" ? "Ocultar (vuelve desde Vista)" : o.label,
+                    checked: layout.placement.tracks === o.value,
+                    enabled: true,
+                    run: () => place(o.value),
+                  })),
+                });
+              }}
+            >
+              <Icon name="view" size={13} />
+            </button>
+          </Tooltip>
+          <span className="whitespace-nowrap text-[10px] text-slate-600" title="Pistas visibles">{selectedTracks.size}/{tracks.length}</span>
           <Tooltip label="Mostrar todas (multipista)">
             <button
               aria-label="Vista multipista (todas)"
@@ -5043,7 +5072,13 @@ export default function ScoreViewer({
         <p className="mb-1.5 text-[10px] leading-snug text-slate-600">
           Clic: ver solo esa · Alt+clic: añadir/quitar · Doble clic: ajustes
         </p>
-        <ul className="space-y-0.5">
+        <ul
+          className={
+            layout.placement.tracks === "bottom"
+              ? "grid gap-1 [grid-template-columns:repeat(auto-fill,minmax(260px,1fr))]"
+              : "space-y-0.5"
+          }
+        >
           {tracks.map((t) => {
             const visible = selectedTracks.has(t.index);
             const muted = mutedTracks.has(t.index);
@@ -5263,9 +5298,25 @@ export default function ScoreViewer({
     scales: scalesBlockContent,
   };
   // Bloques (con contenido) asignados a una región, en orden estable.
+  // En las barras laterales, «Edición» ocupa lo que sobra y tiene su propio scroll; los
+  // demás bloques (Pistas…) quedan debajo, siempre visibles, con scroll propio si crecen.
   function regionChildren(region: Region) {
-    return BLOCK_ORDER.filter((b) => layout.placement[b] === region && blockContent[b]).map((b) => (
-      <div key={b} className={region === "bottom" ? "min-w-0 flex-1 overflow-auto" : "w-full"}>
+    const blocks = BLOCK_ORDER.filter((b) => layout.placement[b] === region && blockContent[b]);
+    const hasTools = blocks.includes("tools");
+    return blocks.map((b) => (
+      <div
+        key={b}
+        data-block={b}
+        className={
+          region === "bottom"
+            ? "min-w-0 flex-1 overflow-auto"
+            : b === "tools"
+              ? "min-h-0 w-full flex-1 overflow-y-auto"
+              : hasTools
+                ? "max-h-[50%] min-h-0 w-full shrink-0 overflow-y-auto"
+                : "min-h-0 w-full shrink overflow-y-auto"
+        }
+      >
         {blockContent[b]}
       </div>
     ));

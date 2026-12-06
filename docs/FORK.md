@@ -113,6 +113,12 @@ Panel "Herramientas" en la barra lateral (visible al seleccionar un beat):
   `model/Score.ts`): «Letra: …», «Música: …», «Letra y música: …», «Transcripción: …»
   y «Todos los derechos reservados». Los ficheros que traen sus propias plantillas las
   conservan.
+- **Barras de compás alineadas** (`SystemsLayoutMode.UniformBars`, en
+  `DisplaySettings.ts`): con `barsPerRow` fijo, todos los compases miden lo mismo y el
+  primero de cada línea reserva el hueco de la cabecera de la primera línea; las líneas
+  incompletas no se estiran. Así las barras caen en columna en todas las líneas
+  (`VerticalLayoutBase._scaleUniform`; `PageViewLayout` y `StaffSystem.getBarDisplayScale`
+  lo tratan como peso 1). Se activa con «Alinear barras de compás» en Vista.
 - Importador/exportador de MuseScore (`importer/MuseScoreImporter.ts`,
   `exporter/MuseScoreExporter.ts`).
 

@@ -36,6 +36,11 @@ export interface ViewConfig {
   barsPerRow: number;
   /** Ancho aproximado de cada compás (px en pantalla) con la alineación "width". */
   barWidth: number;
+  /**
+   * Alinear las barras de compás entre líneas: todos los compases miden lo mismo y las
+   * líneas incompletas no se estiran (modo `UniformBars` del fork).
+   */
+  alignBars: boolean;
   /** Configuración propia de la vista de letra. */
   lyrics: LyricsConfig;
 }
@@ -57,6 +62,7 @@ export const DEFAULT_VIEW: ViewConfig = {
   alignment: "normal",
   barsPerRow: 4,
   barWidth: 280,
+  alignBars: false,
   lyrics: DEFAULT_LYRICS,
 };
 
