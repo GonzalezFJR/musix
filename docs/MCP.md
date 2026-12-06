@@ -4,15 +4,19 @@ Musix expone un servidor [MCP](https://modelcontextprotocol.io) para que un clie
 (Claude Code y otros compatibles) trabaje con los proyectos de un usuario. Musix no hace
 inferencia: el modelo lo pone el cliente; aquí solo hay herramientas.
 
-- **Estado:** fases M1 y M2 — solo lectura, solo administradores. Se entra con OAuth
-  (conectores de Claude, ChatGPT…) o con un token personal. El plan completo
-  (escritura, audio) está en [PLAN-MEJORAS-Y-MCP.md](PLAN-MEJORAS-Y-MCP.md), sección 6.
+- **Estado:** fases M1 (lectura), M2 (OAuth) y M3 (escritura con historial), solo
+  administradores. Se entra con OAuth (conectores de Claude, ChatGPT…) o con un token
+  personal. El plan completo (ficheros, audio) está en
+  [PLAN-MEJORAS-Y-MCP.md](PLAN-MEJORAS-Y-MCP.md), sección 6.
 - **Endpoint:** `https://mu6.es/mcp` (Streamable HTTP, sin estado, respuestas JSON).
 - **Código:** [`apps/api/app/mcp_server.py`](../apps/api/app/mcp_server.py) (servidor y
   herramientas), [`apps/api/app/services/oauth.py`](../apps/api/app/services/oauth.py) y
   [`routers/oauth.py`](../apps/api/app/routers/oauth.py) (OAuth),
-  [`routers/tokens.py`](../apps/api/app/routers/tokens.py) (tokens personales) y
-  [`apps/score-engine/src/read.mjs`](../apps/score-engine/src/read.mjs) (lectura por rangos).
+  [`routers/tokens.py`](../apps/api/app/routers/tokens.py) (tokens personales),
+  [`services/score_store.py`](../apps/api/app/services/score_store.py) (guardado
+  condicional e historial) y, en el sidecar,
+  [`read.mjs`](../apps/score-engine/src/read.mjs) (lectura por rangos) y
+  [`write.mjs`](../apps/score-engine/src/write.mjs) (escritura por rangos).
 
 ## Conectar un cliente
 
@@ -34,8 +38,9 @@ Las aplicaciones autorizadas aparecen en **Ajustes → Aplicaciones conectadas**
 
 Para scripts, o clientes sin OAuth:
 
-1. En la web, **Ajustes → Conexión MCP**: pon un nombre, elige la caducidad y pulsa
-   *Crear token*. El token (`mu6_pat_…`) se muestra una sola vez.
+1. En la web, **Ajustes → Conexión MCP**: pon un nombre, elige la caducidad, decide si
+   puede editar (*Permitir que edite*; si no, solo lee) y pulsa *Crear token*. El token
+   (`mu6_pat_…`) se muestra una sola vez.
 2. En Claude Code:
    ```bash
    claude mcp add --transport http musix https://mu6.es/mcp \
@@ -73,8 +78,11 @@ proveedor de identidad externo.
   (30) y rotados en cada uso. Si vuelve a aparecer uno ya usado (pasados 10 s, para no
   confundir reintentos con un robo), se revoca la conexión entera.
 - **Una conexión por usuario y cliente:** reautorizar el mismo cliente la reutiliza.
-- **Permisos (scopes):** de momento solo `projects:read`. Los que no existen (p. ej.
-  `offline_access`) se ignoran.
+- **Permisos (scopes):** `projects:read` (leer) y `projects:write` (crear, editar, mover
+  y borrar). Si el cliente no pide ninguno, se conceden los dos; los que no existen (p.
+  ej. `offline_access`) se ignoran. Para entrar basta `projects:read`; la escritura se
+  comprueba en cada herramienta. Una conexión de antes de M3 solo tiene lectura: hay que
+  desconectarla y volver a conectar para poder escribir.
 - **Auditoría:** autorizar, desconectar y revocar quedan en el registro del panel de admin.
 - **CORS:** no se sirve CORS en estos endpoints. Los clientes conocidos (Claude, ChatGPT,
   Claude Code) los llaman desde servidor o desde un proceso local; un cliente que corra en
@@ -86,10 +94,12 @@ Los roles de `MCP_ROLES` (por defecto `admin`). Se comprueba en **cada petición
 rol actual: degradar a un usuario o borrarlo corta su acceso aunque el token siga vivo.
 `MCP_ENABLED=false` apaga el servidor entero.
 
-## Herramientas (M1)
+## Herramientas
 
-Todas son de solo lectura y solo ven los proyectos de quien llama. Los índices de pista
-y compás empiezan en 0 (el editor muestra el compás N como N+1).
+Todas solo ven los proyectos de quien llama. Los índices de pista y compás empiezan en 0
+(el editor muestra el compás N como N+1).
+
+**Lectura** (`projects:read`):
 
 | Herramienta | Qué devuelve |
 |---|---|
@@ -98,6 +108,20 @@ y compás empiezan en 0 (el editor muestra el compás N como N+1).
 | `list_folders()` | Carpetas con su ruta y nº de proyectos |
 | `get_score_overview(project_id)` | Estructura sin notas: pistas (afinación, compases en los que suenan), nº de compases, cambios de compás/tempo/armadura, secciones, repeticiones y `etag` |
 | `read_bars(project_id, track, from_bar?, to_bar?, format?)` | Notas de una pista en un rango (16 compases por defecto) |
+| `list_versions(project_id, limit?)` | Historial de la partitura, de la más reciente a la más antigua |
+
+**Escritura** (`projects:write`):
+
+| Herramienta | Qué hace |
+|---|---|
+| `create_project(title, artist?, folder_id?, tempo?, track_name?, midi_program?, tuning?)` | Proyecto nuevo con una pista y un compás vacío. Con `tuning` (notas de la cuerda aguda a la grave), tablatura |
+| `update_project(project_id, title?, artist?, description?)` | Cambia los datos del proyecto (no la música) |
+| `move_project(project_id, folder_id?)` | A una carpeta, o a la raíz con `null` |
+| `create_folder(name, parent_id?)` | Carpeta nueva |
+| `delete_project(project_id)` | A la papelera (recuperable 30 días). Es la única marcada como destructiva |
+| `write_bars(project_id, track, from_bar, alphatex, expected_etag, to_bar?)` | Reescribe un rango de una pista desde alphaTex (máx. 64 compases) |
+| `apply_score_ops(project_id, ops, expected_etag)` | Lote atómico de operaciones de la Score API (pistas, compases, notas…) |
+| `restore_version(project_id, version_id, expected_etag?)` | Vuelve a una versión del historial |
 
 `read_bars` devuelve una línea de cabecera JSON y, tras una línea en blanco, la música
 en [alphaTex](https://alphatab.net/docs/alphatex/introduction):
@@ -115,13 +139,62 @@ en [alphaTex](https://alphatab.net/docs/alphatex/introduction):
 
 - Cada pulso es `traste.cuerda.duración` en tablatura o `nota.duración` en pentagrama;
   `r` es silencio, los acordes van entre paréntesis y los efectos entre llaves.
-- **La cuerda 1 de alphaTex es la más aguda.** En la IR (`format: "ir"`) y en la Score
-  API es al revés: la cuerda 1 es la más grave, como en el modelo de AlphaTab.
+- **La cuerda 1 es la más aguda**, en alphaTex y en todo el MCP (también en la IR de
+  `read_bars` y en las operaciones de `apply_score_ops`). En la Score API REST es al
+  revés: la cuerda 1 es la más grave, como en el modelo de AlphaTab.
 - Si el rango no cabe en el tope de tamaño se acorta: la cabecera lleva `truncated` y
   `nextFrom` dice por dónde seguir.
 - `context` da el tempo, compás, armadura y sección vigentes al empezar el rango (un
   extracto no los trae si se fijaron antes). `tiedIn` cuenta las notas que venían
   ligadas desde antes del rango y aparecen como notas normales.
+
+## Escribir
+
+Toda escritura de partitura sigue tres reglas:
+
+1. **ETag obligatorio.** `expected_etag` es el `etag` de la versión que el cliente leyó
+   (lo dan `get_score_overview`, `read_bars` y cada escritura). Si el usuario guardó en
+   el editor entretanto, la escritura se rechaza y no se pisa nada. Comparar y escribir es
+   atómico: lo hace S3 con `If-Match`.
+2. **Historial.** Cada escritura deja una versión con su origen (*Asistente (MCP)*, con
+   la herramienta, el rango y el nombre del token o de la app). Se deshace con
+   `restore_version` o desde el editor (botón *Historial de versiones*); restaurar crea
+   otra versión, así que también se puede deshacer.
+3. **El editor se entera.** Si el usuario tiene el proyecto abierto, al volver a la
+   pestaña (y cada minuto) ve un aviso de que la partitura cambió fuera, con *Recargar*.
+   Si además tenía cambios sin guardar, se le avisa de que los perdería; si guarda igual,
+   la escritura del asistente queda en el historial.
+
+`write_bars` reescribe compases desde alphaTex, el mismo formato que devuelve
+`read_bars`: el flujo natural es leer, editar el texto y devolverlo.
+
+- **Solo cambia lo que cambió.** alphaTex no representa todo lo que guarda un `.mu6`
+  (algunos efectos, articulaciones de percusión…). Para no degradar lo demás se hace un
+  merge a tres bandas: se compara el texto recibido con el que devolvería `read_bars` para
+  ese rango, y solo se tocan las voces y propiedades de compás que difieren. Escribir lo
+  mismo que se leyó no cambia ni un byte. Medido con el corpus de pruebas de AlphaTab (551
+  ficheros, 1.568 rangos): identidad exacta en todos, salvo 7 rangos cuyo alphaTex el
+  propio exportador de AlphaTab genera mal (armónicos, percusión con nombres raros); ahí
+  la escritura se rechaza con el error y su línea.
+- Sin cabecera `\track`, el texto usa la afinación y los pentagramas de la pista.
+- Debe traer `to_bar - from_bar + 1` compases separados por `|`; los que falten al final
+  quedan vacíos. Si `from_bar` es el nº de compases, se añade al final (las demás pistas
+  reciben compases vacíos).
+- Cambios de compás, tempo o sección en el texto afectan a todas las pistas.
+- Las ligaduras que cruzan el borde del rango se vuelven a enlazar solas.
+- Los errores de sintaxis vuelven con línea y columna del texto enviado.
+
+`apply_score_ops` aplica las 16 operaciones de la Score API (ver la descripción de la
+herramienta). Devuelve el resultado de cada una, el `etag` nuevo, los rangos tocados y un
+extracto en alphaTex de esos compases; si el lote cambia la estructura (añade o quita
+compases o pistas), sin extracto porque los índices se mueven.
+
+## Papelera
+
+Borrar un proyecto (desde la web o con `delete_project`) lo manda a la papelera:
+desaparece de los listados y se recupera desde **Inicio → Papelera** durante
+`TRASH_DAYS` (30) días; después se borra del todo, historial y ficheros incluidos. Desde
+la papelera también se puede borrar para siempre.
 
 ## Coste
 
@@ -130,18 +203,22 @@ Nunca se devuelve una partitura entera. Medido con una partitura real de 216 com
 
 | Operación | Tamaño | Tiempo |
 |---|---|---|
-| Catálogo de herramientas | ~950 tokens | — |
+| Catálogo de herramientas (14) | ~3.300 tokens | — |
 | `get_score_overview` | ~580 tokens | 0,5 s |
 | `read_bars`, 16 compases de una pista | ~700 tokens | 0,9 s |
 | Leer la partitura completa (13 llamadas) | ~48.000 tokens en total; la mayor respuesta, ~4.800 | <1 s cada una |
+| `write_bars`, 16 compases de una pista | envío ~700 tokens; respuesta ~100 | 1,7 s |
+| `restore_version` | ~50 tokens | 0,1 s |
 
 Como referencia, la misma partitura en la IR JSON de la Score API serían del orden de
 medio millón de tokens.
 
 ## Límites y registro
 
-- `MCP_CALLS_PER_MINUTE` (60) llamadas a herramientas por usuario y minuto. El contador
-  vive en memoria del proceso `api`.
+- `MCP_CALLS_PER_MINUTE` (60) llamadas a herramientas por usuario y minuto, y
+  `MCP_WRITES_PER_HOUR` (300) escrituras por hora. Los contadores viven en memoria del
+  proceso `api`.
+- Crear y borrar proyectos desde el MCP queda además en la auditoría del panel de admin.
 - Cada llamada queda registrada (usuario, token, herramienta, duración, tamaño, error)
   durante `MCP_LOG_TTL_DAYS` (30) días. Se ve en **Panel de administración → Actividad del
   MCP** (`GET /api/admin/mcp-calls`).
@@ -159,9 +236,11 @@ curl -s https://mu6.es/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 ```
 
-Los tests están en [`apps/api/tests/test_mcp.py`](../apps/api/tests/test_mcp.py) y
-[`test_oauth.py`](../apps/api/tests/test_oauth.py), y el autotest de la lectura por
-rangos en `apps/score-engine` (`npm run selftest`).
+Los tests están en [`apps/api/tests/test_mcp.py`](../apps/api/tests/test_mcp.py),
+[`test_mcp_write.py`](../apps/api/tests/test_mcp_write.py),
+[`test_history.py`](../apps/api/tests/test_history.py) y
+[`test_oauth.py`](../apps/api/tests/test_oauth.py), y el autotest de la lectura y la
+escritura por rangos en `apps/score-engine` (`npm run selftest`).
 
 ## Notas de implementación
 
@@ -170,4 +249,10 @@ rangos en `apps/score-engine` (`npm run selftest`).
 - La comprobación de `Host` del SDK (anti DNS-rebinding) está desactivada: está pensada
   para servidores en localhost y aquí toda petición exige un token explícito.
 - Los mensajes de las herramientas van en inglés (los leen modelos); los errores del
-  sidecar, en español, como en la Score API.
+  sidecar, en español, como en la Score API. Las etiquetas del historial van en español y
+  numeran pistas y compases desde 1, como el editor: las lee el usuario.
+- El SDK anunciaría en los metadatos del recurso solo los scopes obligatorios
+  (`projects:read`), y los clientes OAuth piden lo que se anuncia: por eso esa ruta la
+  sirve Musix con los dos scopes.
+- Cada escritura arranca un proceso Node para el sidecar (~0,2 s de arranque). Con los
+  tiempos medidos no compensa un proceso persistente (E5 del plan).

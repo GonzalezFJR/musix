@@ -46,6 +46,9 @@ Navegador ──HTTPS──> EC2 (nginx + certbot)  ──tailscale──>  mini
    docker compose -f docker-compose.prod.yml up -d --build
    ```
    O usa el helper: `./scripts/deploy.sh` (hace pull + build + up + health-check).
+   **Ojo con Caddy:** monta `Caddyfile.prod` como fichero y `up -d` no lo recrea, así que
+   si el pull cambió ese fichero sigue con la config vieja. `deploy.sh` lo detecta y lo
+   reinicia; a mano: `docker compose -f docker-compose.prod.yml restart caddy`.
 5. **Verifica** (ver "Smoke tests").
 
 > Atajo: los pasos 3–5 están en `scripts/deploy.sh`. Desde minibox:
@@ -93,8 +96,9 @@ Logs: `docker compose -f docker-compose.prod.yml logs -f api`
   instrumentos SFZ, Audio Lab, Score API y MIDI→proyecto. Solo `EXPERIMENTAL_ROLES`
   (por defecto `admin`). El resto de cuentas —y quien entra sin cuenta en `/try`— usa
   solo lo que corre en el navegador; las cuentas además guardan proyectos y carpetas.
-- **Servidor MCP** (`https://mu6.es/mcp`, ver `docs/MCP.md`): clientes de IA que leen los
-  proyectos del usuario. Entran por **OAuth** (Musix es su propio servidor de
+- **Servidor MCP** (`https://mu6.es/mcp`, ver `docs/MCP.md`): clientes de IA que leen y
+  editan los proyectos del usuario (escribir exige el permiso `projects:write` y el `etag`
+  leído; cada escritura deja versión en el historial). Entran por **OAuth** (Musix es su propio servidor de
   autorización; el consentimiento está en `/oauth/authorize`) o con un **token personal**
   creado en *Ajustes → Conexión MCP*. `PUBLIC_BASE_URL` es el `issuer` de OAuth: si
   cambia, los clientes conectados tendrán que reconectarse.
@@ -104,6 +108,10 @@ Logs: `docker compose -f docker-compose.prod.yml logs -f api`
 - **Sesiones web revocables**: cada JWT lleva la `session_version` del usuario. Cambiar la
   contraseña o el rol, o "cerrar sesión en los demás dispositivos", las invalida.
 - **Auditoría**: las acciones de admin y de seguridad se ven en `/adminpanel` → *Auditoría*.
+- **Historial y papelera**: cada guardado de partitura (editor, MCP, Score API) deja una
+  versión comprimida en `users/{uid}/projects/{pid}/versions/` (50 por proyecto); se
+  restauran desde el editor. Borrar un proyecto lo manda a la papelera `TRASH_DAYS` (30)
+  días. Los `.mu6` se guardan con gzip; los antiguos sin comprimir se siguen leyendo.
 - La regla vive en `apps/api/app/access.py` + `deps.py` (`ExperimentalUser`,
   `SuperAdminUser`, `McpUser`). El frontend solo oculta lo vetado; quien manda es el
   backend (403).

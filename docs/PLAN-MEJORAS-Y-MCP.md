@@ -59,7 +59,7 @@ no código.
 
 ---
 
-## 3. Fase 0 — hecha en `dev`, pendiente de desplegar
+## 3. Fase 0 — hecha y desplegada (6 dic 2026)
 
 ### 3.1 Qué se ha hecho
 
@@ -178,10 +178,10 @@ propietario). "Fase" indica dónde encaja lo pendiente (M1–M5 = fases del MCP,
 |---|---|---|---|
 | D1 | El guardado del editor pisaba cualquier cambio hecho por otra vía | `routers/projects.py`, `EditorPage.tsx` | hecho |
 | D2 | Listados de DynamoDB truncados en silencio a partir de 1 MB | `db/dynamo.py` | hecho |
-| D3 | La comprobación de ETag no es atómica (leer → escribir) | `services/score_store.py` | pendiente — M3: escrituras condicionales de S3 (`If-Match`) |
-| D4 | El editor guarda cualquier JSON sin validarlo con AlphaTab | `routers/projects.py` | pendiente — M3: validar con el sidecar al menos las escrituras del MCP |
-| D5 | Sin historial de versiones: una mala edición (humana o de un LLM) no se puede deshacer tras guardar | S3 | pendiente — M3: versionado del bucket + `list_versions`/`restore_version` |
-| D6 | Borrar un proyecto o un usuario es inmediato e irreversible | `routers/projects.py`, `admin.py` | pendiente — M3: papelera (borrado lógico con TTL) |
+| D3 | La comprobación de ETag no es atómica (leer → escribir) | `services/score_store.py` | **hecho** (M3): escritura condicional (`If-Match` en S3; cerrojo en disco local) |
+| D4 | El editor guarda cualquier JSON sin validarlo con AlphaTab | `routers/projects.py` | **hecho** (M3): las escrituras del MCP y de la Score API las produce y valida el sidecar; las del editor pasan una comprobación mínima de forma (validarlas con el sidecar costaría un proceso Node por guardado) |
+| D5 | Sin historial de versiones: una mala edición (humana o de un LLM) no se puede deshacer tras guardar | S3 | **hecho** (M3): historial en la aplicación, no versionado del bucket (sirve igual en local, guarda quién hizo cada cambio y se poda solo): 50 versiones por proyecto, comprimidas; `list_versions`/`restore_version` y botón *Historial* en el editor |
+| D6 | Borrar un proyecto o un usuario es inmediato e irreversible | `routers/projects.py`, `admin.py` | **hecho para proyectos** (M3): papelera de 30 días. Borrar un usuario (solo el admin) sigue siendo inmediato |
 | D7 | Copias de seguridad: no se ha podido comprobar si la tabla tiene PITR ni el bucket versionado | AWS | pendiente — verificar en la consola |
 | D8 | Contadores (`project_count`, estadísticas) se actualizan fuera de transacción y pueden desviarse | `db/dynamo.py` | pendiente (hay "recalcular"; baja prioridad) |
 
@@ -210,10 +210,10 @@ propietario). "Fase" indica dónde encaja lo pendiente (M1–M5 = fases del MCP,
 |---|---|---|---|
 | E1 | Cada guardado devolvía la partitura entera | — | hecho |
 | E2 | Landing y login descargaban el editor completo | ~1,7 MB → 180 kB de JS | hecho |
-| E3 | El `.mu6` se sube y se guarda sin comprimir | 694 KB por 64 compases × 1 pista; 9,4 KB con gzip (74×) | pendiente — comprimir en el navegador (`CompressionStream`) y guardar comprimido en S3. Una canción larga multipista se acerca a los 25 MB del borde |
+| E3 | El `.mu6` se sube y se guarda sin comprimir | 694 KB por 64 compases × 1 pista; 9,4 KB con gzip (74×) | **parcial** — M3: se guarda con gzip en S3 y en la caché (las antiguas se siguen leyendo). Falta comprimir la subida desde el navegador (`CompressionStream`): una canción larga multipista se acerca a los 25 MB del borde |
 | E4 | Guardado solo manual y siempre completo | — | pendiente — autoguardado con espera; con E3 el coste es despreciable |
-| E5 | Cada llamada al sidecar arranca un proceso Node | ~0,22 s de arranque | pendiente — M3: proceso persistente si el MCP lo usa mucho |
-| E6 | La IR devuelve la partitura entera en cada lectura y cada mutación | ~250 tokens por compás y pista | **parcial** — M1: el MCP lee por rangos en alphaTex (entre 20 y 50 tokens por compás y pista). Falta que las mutaciones devuelvan solo lo afectado (M3) |
+| E5 | Cada llamada al sidecar arranca un proceso Node | ~0,22 s de arranque | no hace falta por ahora — medido en M3: escribir 16 compases en una partitura de 11,9 MB tarda 1,7 s, casi todo en procesar la partitura, no en arrancar Node |
+| E6 | La IR devuelve la partitura entera en cada lectura y cada mutación | ~250 tokens por compás y pista | **hecho para el MCP** — M1 lee por rangos en alphaTex (20-50 tokens por compás y pista) y M3 escribe devolviendo solo lo afectado. La Score API REST sigue devolviendo la IR entera |
 | E7 | El panel de admin hace una consulta de último login por usuario | N+1 | pendiente — guardar `last_login` en el usuario |
 | E8 | Audio Lab sondea cada 2 s | — | pendiente — espera creciente |
 | E9 | `ScoreViewer.tsx` tiene 4.100 líneas | — | pendiente — partir por paneles al tocar cada zona, no como proyecto aparte |
@@ -372,18 +372,20 @@ para el admin.
   ≥ 300 s (ya está en 86.400 s).
 - **uvicorn**: `--proxy-headers` con Caddy como proxy de confianza, para que las URLs de
   los metadatos salgan con `https`.
-- **S3**: activar el versionado del bucket (D5) con una regla de caducidad de versiones.
-- **Concurrencia con el editor**: el ETag ya protege (Fase 0). Falta que el editor, al
-  recuperar el foco, compruebe si la partitura cambió y ofrezca recargar.
+- **S3**: el historial (D5) lo lleva la aplicación (`versions/` dentro de cada
+  proyecto), así que no hace falta versionar el bucket.
+- **Concurrencia con el editor**: el ETag protege (Fase 0) y, desde M3, el editor
+  comprueba al recuperar el foco (y cada minuto) si la partitura cambió y ofrece recargar.
 
 ### 6.7 Fases
 
 Cada fase se despliega y se usa antes de empezar la siguiente.
 
-**M1 — Lectura con token personal** (solo admins) — **hecha en `dev` el 6 dic 2026, sin
-desplegar**. Uso y medidas en [MCP.md](MCP.md).
+**M1 — Lectura con token personal** (solo admins) — **hecha y desplegada el 6 dic
+2026**. Uso y medidas en [MCP.md](MCP.md).
 - [x] Servidor MCP montado en `/mcp` (SDK `mcp` 2.3); rutas en Caddy. El nginx de la EC2
-      no se ha podido revisar: comprobar al desplegar que `/mcp` llega a minibox.
+      deja pasar `/mcp` y `/.well-known/oauth-*` sin cambios (`location /`): comprobado
+      en producción.
 - [x] Tokens personales (`mu6_pat_…`): crear, listar y revocar en Ajustes; hash en BD,
       caducidad opcional, máximo 10 por usuario, revocación inmediata.
 - [x] Sidecar: comandos `overview` y `read` (rangos en alphaTex e IR), con recorte
@@ -397,8 +399,7 @@ desplegar**. Uso y medidas en [MCP.md](MCP.md).
       contra `https://mu6.es/mcp` (`claude mcp add --transport http musix
       https://mu6.es/mcp --header "Authorization: Bearer …"`).
 
-**M2 — OAuth y aplicaciones conectadas** — **hecha en `dev` el 6 dic 2026, sin
-desplegar**. Detalle en [MCP.md](MCP.md#oauth-cómo-funciona).
+**M2 — OAuth y aplicaciones conectadas** — **hecha y desplegada el 6 dic 2026**. Detalle en [MCP.md](MCP.md#oauth-cómo-funciona).
 - [x] Metadatos (RFC 8414), consentimiento en `/oauth/authorize`, `/token`, `/revoke`,
       CIMD y DCR (Claude Code lo necesita). El `authorize_endpoint` es una página de la
       web, no de la API: así reutiliza el login (contraseña o Google) tal cual.
@@ -413,14 +414,21 @@ desplegar**. Detalle en [MCP.md](MCP.md#oauth-cómo-funciona).
 - [ ] Pendiente para darla por cerrada: desplegar y añadir Musix como conector
       personalizado en Claude.ai y en ChatGPT.
 
-**M3 — Escritura**
-- [ ] `apply_score_ops` con respuesta acotada; `write_bars` desde alphaTex.
-- [ ] Versionado en S3 + `list_versions` / `restore_version`; papelera (D5, D6).
-- [ ] ETag atómico con `If-Match` (D3); validación con el sidecar (D4).
-- [ ] Aviso de recarga en el editor.
-- [ ] `create_project`, `update_project`, `move_project`, `delete_project`, `create_folder`.
-- Hecho cuando: un cliente escribe 16 compases en una pista, el usuario los ve en el
-  editor, y puede deshacerlos con `restore_version`.
+**M3 — Escritura** — **hecha en `dev` el 6 dic 2026, sin desplegar**. Detalle en
+[MCP.md](MCP.md#escribir).
+- [x] `apply_score_ops` con respuesta acotada (resultados, rangos tocados y extracto en
+      alphaTex); `write_bars` desde alphaTex con merge a tres bandas.
+- [x] Historial de versiones + `list_versions` / `restore_version` + botón en el editor;
+      papelera de 30 días (D5, D6).
+- [x] ETag obligatorio y atómico con `If-Match` (D3); validación (D4); `.mu6` con gzip (E3).
+- [x] Aviso de recarga en el editor.
+- [x] `create_project`, `update_project`, `move_project`, `delete_project`, `create_folder`.
+- [x] Permiso `projects:write` en OAuth y en los tokens personales (*Permitir que edite*).
+- Verificado en local: con el cliente oficial del SDK, 16 compases reescritos en una
+  partitura real (216 compases, 10 pistas, 11,9 MB) en 1,7 s, sin tocar las demás pistas,
+  y deshechos con `restore_version` (vuelve el mismo `etag`); y en Chrome, el aviso de
+  recarga con el editor abierto, el historial y la papelera (14 comprobaciones).
+- [ ] Pendiente para darla por cerrada: desplegar y repetirlo con un cliente real.
 
 **M4 — Ficheros y audio**
 - [ ] Importación (`create_upload_link`, `import_from_url`) y exportación con enlace firmado.
@@ -439,9 +447,9 @@ desplegar**. Detalle en [MCP.md](MCP.md#oauth-cómo-funciona).
 
 | Riesgo | Mitigación |
 |---|---|
-| alphaTex pierde información al ir y volver (efectos, voces, letras) | Medido en M1 con el corpus de AlphaTab (534 ficheros, 2.055 rangos): la **lectura** no falla nunca; al **reimportar** el alphaTex leído, 8 rangos no se pueden importar (articulaciones de percusión, armónicos) y 3 pierden notas. Además, los compases vacíos al final de un rango desaparecen al reimportar. Para `write_bars` (M3): validar cada escritura reimportándola y comparando nº de compases y notas, y dejar percusión para `apply_score_ops` |
+| alphaTex pierde información al ir y volver (efectos, voces, letras) | Medido en M1 con el corpus de AlphaTab (534 ficheros, 2.055 rangos): la **lectura** no falla nunca; al **reimportar** el alphaTex leído, 8 rangos no se pueden importar (articulaciones de percusión, armónicos) y 3 pierden notas. Además, los compases vacíos al final de un rango desaparecen al reimportar. **Resuelto en M3** con un merge a tres bandas en `write_bars`: solo cambia lo que difiere de lo leído, así que lo que alphaTex no sabe expresar no se toca. Con el corpus (551 ficheros, 1.568 rangos): escribir lo leído es la identidad exacta en todos los que se pueden reimportar; los 7 que no, se rechazan con el error |
 | El protocolo y los clientes cambian entre fases | Servidor de doble era; revisar la especificación al empezar cada fase |
-| Un modelo destroza una partitura | ETag obligatorio en las escrituras del MCP + versiones (M3) antes de abrir la escritura a nadie más |
+| Un modelo destroza una partitura | ETag obligatorio en las escrituras del MCP + historial con deshacer (hecho en M3) |
 | Coste de CPU en minibox (audio, render) | Solo admins hasta M5; cuotas; engines pesados sin instalar |
 | Superficie de ataque nueva (OAuth propio) | Rutas de autorización cortas y con tests; PKCE obligatorio; tokens con audiencia; nada de secretos de cliente |
 
@@ -455,4 +463,4 @@ desplegar**. Detalle en [MCP.md](MCP.md#oauth-cómo-funciona).
 | ¿Separación y transcripción en producción? | No de momento: arrastran varios GB (torch) y horas de CPU. Reconsiderar con GPU o con un worker fuera de minibox |
 | ¿Qué hacer con el rol `pro`? | Mantenerlo reservado hasta que haya algo que cobrar (audio, cuotas mayores) |
 | ¿Sesión web más corta (S11)? | Sí, junto con M2: el mismo mecanismo de refresh sirve para la web |
-| ¿Comprimir el `.mu6` (E3)? | Sí, antes de M3: abarata cada guardado y cada versión guardada en S3 |
+| ¿Comprimir el `.mu6` (E3)? | Hecho en el almacenamiento (M3). Queda comprimir la subida desde el navegador |
