@@ -11,6 +11,7 @@ export interface ShortcutHandlers {
   onArrowDown?: (shift: boolean) => void;
   onHome?: () => void;
   onToggleMetronome?: () => void;
+  onToggleInstruments?: () => void;
   onToggleLoop?: () => void;
   onToggleEdit?: () => void;
   onDigit?: (d: number) => void;
@@ -118,6 +119,10 @@ export function useShortcuts(handlers: ShortcutHandlers) {
         case "m":
         case "M":
           h.onToggleMetronome?.();
+          break;
+        case "i":
+        case "I":
+          h.onToggleInstruments?.();
           break;
         case "l":
         case "L":

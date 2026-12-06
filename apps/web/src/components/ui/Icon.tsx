@@ -8,6 +8,7 @@ export type IconName =
   | "pause"
   | "stop"
   | "metronome"
+  | "instruments"
   | "loop"
   | "undo"
   | "redo"
@@ -79,6 +80,13 @@ const PATHS: Record<IconName, React.ReactNode> = {
       <path d="M9 4h6l3 16H6L9 4Z" />
       <path d="M12 20 16 7" />
       <circle cx="16" cy="7" r="1.2" {...FILLED} />
+    </g>
+  ),
+  instruments: (
+    <g {...P}>
+      <rect x="3" y="6" width="18" height="12" rx="2" />
+      <path d="M8 6v12M12 6v12M16 6v12" />
+      <path d="M6.5 6v6.5h3V6M14.5 6v6.5h3V6" {...FILLED} />
     </g>
   ),
   loop: (

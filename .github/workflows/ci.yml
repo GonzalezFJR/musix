@@ -55,6 +55,9 @@ jobs:
       - name: Typecheck + build
         working-directory: apps/web
         run: npm run build
+      - name: Tests (vitest)
+        working-directory: apps/web
+        run: npm test
 
   docker:
     name: Imagen del backend (target dev)

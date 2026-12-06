@@ -23,6 +23,8 @@ const RegisterPage = lazy(() => import("./pages/RegisterPage"));
 const ResetPasswordPage = lazy(() => import("./pages/ResetPasswordPage"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 const UploadPage = lazy(() => import("./pages/UploadPage"));
+// Banco de pruebas de los instrumentos animados (solo en desarrollo).
+const DevInstrumentsPage = import.meta.env.DEV ? lazy(() => import("./instruments/DevInstrumentsPage")) : null;
 
 function Loading() {
   return <div className="flex h-full items-center justify-center text-slate-400">Cargando…</div>;
@@ -78,6 +80,7 @@ export default function App() {
       <Route path="/oauth/authorize" element={<OAuthAuthorizePage />} />
       {/* Subida de ficheros para un asistente MCP: el enlace firmado es la credencial. */}
       <Route path="/upload/:token" element={<UploadPage />} />
+      {DevInstrumentsPage && <Route path="/dev/instruments" element={<DevInstrumentsPage />} />}
 
       {/* Protegidas */}
       <Route

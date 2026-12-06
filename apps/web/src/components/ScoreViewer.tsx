@@ -1,5 +1,5 @@
 import * as alphaTab from "@coderline/alphatab";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useAuth } from "../auth/AuthContext";
 import { isTyping, useShortcuts } from "../hooks/useShortcuts";
@@ -59,6 +59,17 @@ import Tooltip from "./ui/Tooltip";
 import Menu, { MenuItem } from "./ui/Menu";
 import Modal from "./ui/Modal";
 import MetronomeSettings from "./viewer/MetronomeSettings";
+import InstrumentDock from "../instruments/InstrumentDock";
+import InstrumentsPanel from "../instruments/InstrumentsPanel";
+import { availableAnnotations, summarizeTracks, TRACK_PALETTE } from "../instruments/frames";
+import {
+  loadInstrumentsUi,
+  proposeVisualizers,
+  sanitizeVisualizers,
+  saveInstrumentsUi,
+} from "../instruments/store";
+import type { VisualizerConfig } from "../instruments/types";
+import { useInstrumentFrames } from "../instruments/useInstrumentFrames";
 import MidiExportModal from "./viewer/MidiExportModal";
 import Mp3ExportModal from "./viewer/Mp3ExportModal";
 import PdfExportModal from "./viewer/PdfExportModal";
@@ -294,11 +305,7 @@ interface Props {
   onDirtyChange?: (dirty: boolean) => void;
 }
 
-// Paleta por defecto para el cronograma de pistas (se asigna por índice de pista).
-const TRACK_PALETTE = [
-  "#2dd4bf", "#a78bfa", "#f472b6", "#fbbf24", "#60a5fa",
-  "#34d399", "#f87171", "#c084fc", "#fb923c", "#4ade80",
-];
+// Paleta por defecto de las pistas (por índice): compartida con los instrumentos.
 
 // Instrumento de render asignado a una pista: programa General MIDI (SF2) o un
 // instrumento SFZ del catálogo (id). El SF2 vive además en el score; el SFZ solo
@@ -315,12 +322,14 @@ interface ProjectPrefs {
   descriptions: Record<number, string>;
   playbackPitch: number;
   scales: ScaleAssignment[];
+  /** Instrumentos animados (null = aún no se han propuesto para este proyecto). */
+  visualizers: VisualizerConfig[] | null;
 }
 function prefsKey(projectId?: string) {
   return `musix_prefs_${projectId ?? "default"}`;
 }
 function loadPrefs(projectId?: string): ProjectPrefs {
-  const fallback: ProjectPrefs = { trackColors: {}, chordNotation: "american", instruments: {}, descriptions: {}, playbackPitch: 0, scales: [] };
+  const fallback: ProjectPrefs = { trackColors: {}, chordNotation: "american", instruments: {}, descriptions: {}, playbackPitch: 0, scales: [], visualizers: null };
   try {
     const raw = localStorage.getItem(prefsKey(projectId));
     if (raw) return { ...fallback, ...JSON.parse(raw) };
@@ -465,6 +474,11 @@ export default function ScoreViewer({
   const [looping, setLooping] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [view, setView] = useState<ViewConfig>(loadView);
+  // Instrumentos animados (por proyecto) y dock (global).
+  const [visualizers, setVisualizers] = useState<VisualizerConfig[] | null>(() => loadPrefs(projectId).visualizers);
+  const [instrumentsUi, setInstrumentsUi] = useState(loadInstrumentsUi);
+  const [instrumentFocus, setInstrumentFocus] = useState<string | null>(null);
+  const [narrow, setNarrow] = useState(() => window.matchMedia("(max-width: 767px)").matches);
   const [layout, setLayout] = useState<LayoutConfig>(loadLayout);
   const [trackColors, setTrackColors] = useState<Record<number, string>>(() => loadPrefs(projectId).trackColors);
   const [trackDescriptions, setTrackDescriptions] = useState<Record<number, string>>(() => loadPrefs(projectId).descriptions);
@@ -789,8 +803,18 @@ export default function ScoreViewer({
           playbackPitchRef.current = pend.playbackPitch;
         }
         if (pend.scales) setScaleAssignments(pend.scales);
+        if (pend.visualizers) setVisualizers(pend.visualizers);
         pendingPrefsRef.current = null;
       }
+      // Instrumentos: se proponen (ocultos) la primera vez; si no, se ajustan a las pistas.
+      const loaded = api.score;
+      setVisualizers((v) =>
+        loaded
+          ? v == null
+            ? proposeVisualizers(summarizeTracks(loaded, {}))
+            : sanitizeVisualizers(v, loaded.tracks.length)
+          : v,
+      );
       setHasScore(true);
       onScoreLoadedChange?.(true);
       setTrackVolumes({}); // por pista vuelve a 100% al cargar
@@ -994,12 +1018,12 @@ export default function ScoreViewer({
     try {
       localStorage.setItem(
         prefsKey(projectId),
-        JSON.stringify({ trackColors, chordNotation, instruments: trackInstruments, descriptions: trackDescriptions, playbackPitch, scales: scaleAssignments }),
+        JSON.stringify({ trackColors, chordNotation, instruments: trackInstruments, descriptions: trackDescriptions, playbackPitch, scales: scaleAssignments, visualizers }),
       );
     } catch {
       /* ignore */
     }
-  }, [trackColors, chordNotation, trackInstruments, trackDescriptions, playbackPitch, scaleAssignments, projectId]);
+  }, [trackColors, chordNotation, trackInstruments, trackDescriptions, playbackPitch, scaleAssignments, visualizers, projectId]);
   // Catálogo de instrumentos (SFZ disponibles en el servidor) una vez. Solo para
   // cuentas con acceso a render; el resto no puede seleccionar instrumentos.
   useEffect(() => {
@@ -1096,6 +1120,16 @@ export default function ScoreViewer({
       if (!next) metroRef.current?.stop();
       return next;
     });
+  }
+  function toggleInstruments() {
+    setInstrumentsUi((u) => {
+      const next = { ...u, open: !u.open };
+      saveInstrumentsUi(next);
+      return next;
+    });
+  }
+  function updateVisualizer(c: VisualizerConfig) {
+    setVisualizers((list) => (list ?? []).map((x) => (x.id === c.id ? c : x)));
   }
   // Métricas distintas de la partitura, en orden de aparición (para las agrupaciones).
   function scoreMeters(): { numerator: number; denominator: number }[] {
@@ -3044,6 +3078,7 @@ export default function ScoreViewer({
     onArrowDown: (shift) => editMode && changePitch(-1, shift),
     onHome: () => apiRef.current && (apiRef.current.tickPosition = 0),
     onToggleMetronome: toggleMetronome,
+    onToggleInstruments: () => hasScore && toggleInstruments(),
     onToggleLoop: toggleLoop,
     onToggleEdit: () => onEditModeChange(!editMode),
     onDigit: (d) => editMode && fretDigit(d),
@@ -3696,11 +3731,51 @@ export default function ScoreViewer({
         descriptions: trackDescriptions,
         playbackPitch,
         scales: scaleAssignments,
+        visualizers,
       },
       score: JSON.parse(alphaTab.model.JsonConverter.scoreToJson(api.score)),
     };
     download(`${title}.mu6`, JSON.stringify(musix), "application/json");
   }
+
+  // ── Instrumentos animados ──────────────────────────────────────
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 767px)");
+    const on = () => setNarrow(mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+  const instrumentTracks = useMemo(
+    () => (hasScore && apiRef.current?.score ? summarizeTracks(apiRef.current.score, trackColors) : []),
+    // postRenderTick: tras cada edición se vuelve a renderizar.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [hasScore, trackColors, postRenderTick],
+  );
+  const instrumentFrames = useInstrumentFrames({
+    api: apiRef.current,
+    configs: visualizers ?? [],
+    enabled: instrumentsUi.open && hasScore && view.mode === "score",
+    playing,
+    editBeat: editMode && selection ? cursorRef.current.beat : null,
+    notation: chordNotation,
+    trackColors,
+    scales: scaleAssignments,
+    scoreRev: postRenderTick,
+  });
+  const showInstruments = instrumentsUi.open && hasScore && view.mode === "score";
+  const instrumentDock = (side: "bottom" | "right") =>
+    showInstruments && (
+      <InstrumentDock
+        side={side}
+        configs={visualizers ?? []}
+        frames={instrumentFrames}
+        tracks={instrumentTracks}
+        notation={chordNotation}
+        onChange={updateVisualizer}
+        onSettings={setInstrumentFocus}
+        compact={narrow}
+      />
+    );
 
   // Botón de icono cuadrado, coherente en toda la barra.
   const iconBtn =
@@ -4756,6 +4831,20 @@ export default function ScoreViewer({
             <Icon name="scale" size={17} />
           </button>
         </Tooltip>
+        <InstrumentsPanel
+          open={instrumentsUi.open}
+          onToggle={toggleInstruments}
+          configs={visualizers ?? []}
+          onChange={setVisualizers}
+          tracks={instrumentTracks}
+          notation={chordNotation}
+          availableAnnotations={(c) =>
+            apiRef.current?.score ? availableAnnotations(apiRef.current.score, c, scaleAssignments) : ["names"]
+          }
+          focusId={instrumentFocus}
+          onFocusHandled={() => setInstrumentFocus(null)}
+          disabled={!hasScore}
+        />
         <ViewSettings view={view} onChange={setView} layout={layout} onLayoutChange={setLayout} disabled={!hasScore} />
         <div className="flex items-center rounded-md bg-ink-700/60">
           <Tooltip label="Alejar">
@@ -5058,6 +5147,7 @@ export default function ScoreViewer({
               </div>
             </div>
           </div>
+          {instrumentDock("bottom")}
           {bottomChildren.length > 0 && (
             <RegionPanel
               side="bottom"
@@ -5071,6 +5161,7 @@ export default function ScoreViewer({
           )}
         </div>
 
+        {instrumentDock("right")}
         {/* Región derecha */}
         {rightChildren.length > 0 && (
           <RegionPanel
