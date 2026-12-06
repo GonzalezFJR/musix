@@ -107,6 +107,8 @@ Panel "Herramientas" en la barra lateral (visible al seleccionar un beat):
   se escribe como horizontal. Ficheros: `model/RenderStylesheet.ts`,
   `rendering/staves/StaffSystem.ts`, `rendering/staves/RenderStaff.ts`,
   `importer/BinaryStylesheet.ts`.
+- **«Tiempo libre»** en lugar de «Free time» sobre los compases sin métrica
+  (`rendering/effects/FreeTimeEffectInfo.ts`).
 - Importador/exportador de MuseScore (`importer/MuseScoreImporter.ts`,
   `exporter/MuseScoreExporter.ts`).
 
