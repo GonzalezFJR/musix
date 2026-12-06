@@ -41,7 +41,16 @@ export interface PositionOptions {
   maxFret?: number;
   /** Traste en torno al que se prefiere tocar (posición de la mano). */
   preferFret?: number;
+  /**
+   * Traste en el que empieza cada cuerda (índice 0 = cuerda 1). Solo el banjo lo usa:
+   * su 5ª cuerda nace en el traste 5 → [0, 0, 0, 0, 5]; esa cuerda se toca al aire (0)
+   * o en trastes > 5, numerados como el resto del mástil.
+   */
+  stringStartFret?: number[];
 }
+
+/** Dónde empieza cada cuerda por instrumento (por defecto, todas en la cejuela). */
+export const STRING_START: Partial<Record<FrettedKind, number[]>> = { banjo: [0, 0, 0, 0, 5] };
 
 const sameTuning = (a: number[], b: number[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
@@ -81,7 +90,8 @@ export function positionsFor(
     tuning.forEach((open, i) => {
       const s = i + 1;
       const f = n.midi - open;
-      if (used.has(s) || f < capo || f > maxFret) return;
+      const start = opts.stringStartFret?.[i] ?? 0;
+      if (used.has(s) || f < capo || f > maxFret || (f > 0 && f <= start)) return;
       if (!best || f < best.f) best = { s, f };
     });
     if (best) {
