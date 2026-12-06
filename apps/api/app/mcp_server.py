@@ -384,8 +384,11 @@ class MusixServer(MCPServer):
 
 def build_server() -> MCPServer:
     base = settings.public_base_url.rstrip("/")
+    from .mcp_viewer import build_apps
+
     server = MusixServer(
         "Musix",
+        extensions=[build_apps()],
         title="Musix",
         instructions=INSTRUCTIONS,
         website_url=base,

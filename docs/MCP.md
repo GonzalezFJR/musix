@@ -122,6 +122,7 @@ Todas solo ven los proyectos de quien llama. Los índices de pista y compás emp
 | `list_projects(query?, folder_id?, limit?, offset?)` | Proyectos, del más reciente al más antiguo; paginado |
 | `get_project(project_id)` | Metadatos y enlace al editor |
 | `list_folders()` | Carpetas con su ruta y nº de proyectos |
+| `show_score(project_id, track?, from_bar?, to_bar?)` | Muestra la partitura en el chat con botón de reproducir (MCP Apps, ver [Visor](#visor-en-el-chat)); en clientes sin MCP Apps, un enlace al editor |
 | `get_score_overview(project_id)` | Estructura sin notas: pistas (afinación, compases en los que suenan), nº de compases, cambios de compás/tempo/armadura, secciones, repeticiones y `etag` |
 | `read_bars(project_id, track, from_bar?, to_bar?, format?)` | Notas de una pista en un rango (16 compases por defecto) |
 | `list_versions(project_id, limit?)` | Historial de la partitura, de la más reciente a la más antigua |
@@ -264,6 +265,33 @@ el Audio Lab de la web.
   worker genera un MIDI por pista (sidecar), los sintetiza (FluidSynth con General MIDI,
   o sfizz con el instrumento SFZ que se indique por pista) y los mezcla con ffmpeg.
 
+## Visor en el chat
+
+`show_score` está enlazada (extensión [MCP Apps](https://modelcontextprotocol.io/seps/1865-mcp-apps-interactive-user-interfaces-for-mcp),
+`io.modelcontextprotocol/ui`) al recurso `ui://musix/score-viewer.html`. Los clientes que
+la soportan pintan ese HTML en un iframe aislado y le pasan el resultado de la
+herramienta. Todo corre en el **navegador del usuario**, sin CPU del servidor, así que
+es para todas las cuentas:
+
+- El HTML ([`mcp_viewer_html.py`](../apps/api/app/mcp_viewer_html.py)) carga AlphaTab como
+  script clásico desde `https://mu6.es/embed/alphaTab.min.js`, la fuente Bravura y el
+  SoundFont de `/assets/alphatab/`, y la partitura por un enlace firmado de una hora
+  (`structuredContent.score_url`). El recurso declara ese origen en `_meta.ui.csp`
+  (`connectDomains` y `resourceDomains`), y el nginx de la web y las descargas firmadas
+  responden con `Access-Control-Allow-Origin: *`.
+- Dibuja los compases pedidos de una pista (se puede cambiar de pista) y **reproduce**
+  solo esos compases con un cursor. Los clientes no dejan crear workers desde `blob:`,
+  así que el sintetizador de AlphaTab (`AlphaSynth` + `ScriptProcessor`) va en el hilo
+  principal; para unos compases sobra.
+- «Abrir en Musix» usa `ui/open-link`. Si el enlace ha caducado (pasada una hora), el
+  visor lo dice; basta con volver a pedir la partitura.
+- Clientes sin MCP Apps reciben el texto con el enlace al editor.
+
+Probado en local con un host que reproduce lo que exige la especificación: iframe
+`sandbox="allow-scripts"` y la CSP restrictiva construida con los dominios declarados.
+Dibuja, reproduce y el cursor sigue la música, sin errores de CSP. Falta comprobarlo en
+Claude y ChatGPT.
+
 ## Papelera
 
 Borrar un proyecto (desde la web o con `delete_project`) lo manda a la papelera:
@@ -278,7 +306,7 @@ Nunca se devuelve una partitura entera. Medido con una partitura real de 216 com
 
 | Operación | Tamaño | Tiempo |
 |---|---|---|
-| Catálogo de herramientas (25) | ~5.600 tokens | — |
+| Catálogo de herramientas (26; 19 sin audio) | ~5.800 tokens | — |
 | `get_score_overview` | ~580 tokens | 0,5 s |
 | `read_bars`, 16 compases de una pista | ~700 tokens | 0,9 s |
 | Leer la partitura completa (13 llamadas) | ~48.000 tokens en total; la mayor respuesta, ~4.800 | <1 s cada una |

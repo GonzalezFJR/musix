@@ -95,7 +95,7 @@ def test_standard_users_get_the_mcp_without_audio(client, user_headers):
     token = created["token"]
     names = {t["name"] for t in rpc(client, token, "tools/list").json()["result"]["tools"]}
     assert not names & AUDIO_TOOLS and {"read_bars", "apply_score_ops", "export_project"} <= names
-    assert len(names) == 18
+    assert len(names) == 19  # 26 menos las 7 de audio
 
     ok, _ = call(client, token, "create_project", title="Mía")
     assert ok
@@ -173,7 +173,7 @@ def test_initialize_and_tool_catalogue(client, admin_headers):
     tools = {t["name"]: t for t in rpc(client, secret, "tools/list").json()["result"]["tools"]}
     read_only = {"list_projects", "get_project", "list_folders", "get_score_overview", "read_bars", "list_versions",
                  "get_upload", "export_project", "list_audio_engines", "get_audio_job", "list_audio_jobs",
-                 "list_render_instruments"}
+                 "list_render_instruments", "show_score"}
     writes = {"create_project", "update_project", "move_project", "create_folder", "delete_project",
               "write_bars", "apply_score_ops", "restore_version", "create_upload_link", "import_from_url",
               "start_audio_job", "audio_job_to_project", "render_audio"}

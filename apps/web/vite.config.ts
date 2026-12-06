@@ -19,6 +19,9 @@ export default defineConfig({
           src: "node_modules/@coderline/alphatab/dist/soundfont/*",
           dest: "assets/alphatab/soundfont",
         },
+        // Visor de partituras de los clientes de IA (MCP Apps): un iframe de otro
+        // origen carga AlphaTab como script clásico (UMD), sin módulos ni workers.
+        { src: "node_modules/@coderline/alphatab/dist/alphaTab.min.js", dest: "embed" },
       ],
     }),
   ],

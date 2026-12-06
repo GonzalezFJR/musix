@@ -126,6 +126,10 @@ Logs: `docker compose -f docker-compose.prod.yml logs -f api`
   audio); `MCP_ENABLED=false` lo apaga. Lo sirve el
   propio contenedor `api`; Caddy le enruta `/mcp` y `/.well-known/oauth-*`. El nginx de
   la EC2 debe dejar pasar esas rutas a minibox igual que `/api`.
+- **Visor en el chat** (`show_score`, MCP Apps): el iframe del cliente carga
+  `/embed/alphaTab.min.js`, `/assets/alphatab/…` y la partitura (`/api/downloads/…`) con
+  CORS abierto (nginx de la web y la API). Si cambia `PUBLIC_BASE_URL`, cambia también el
+  origen que declara el recurso.
 - **Límite de subida en la EC2**: 25 MB para todo el sitio, salvo `POST /api/audio/jobs`
   (Audio Lab, 105 MB), con su propio `location` en `/etc/nginx/sites-available/mu6`.
 - **Sesiones web revocables**: cada JWT lleva la `session_version` del usuario. Cambiar la

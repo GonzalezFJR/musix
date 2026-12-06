@@ -490,8 +490,9 @@ Cada fase se despliega y se usa antes de empezar la siguiente.
 - [x] Abrir a `standard` todo lo ligero (sección 2): lectura, escritura, ficheros de
       partitura y visor; nada de audio. `MCP_ROLES` por defecto incluye `standard` y `pro`;
       sin `audio:run` el catálogo esconde las 7 herramientas de audio.
-- [ ] Visor de la partitura embebido en el chat (extensión MCP Apps), con reproducción en
-      el navegador.
+- [x] Visor de la partitura embebido en el chat (extensión MCP Apps), con reproducción en
+      el navegador: `show_score` (sección 9 y [MCP.md](MCP.md#visor-en-el-chat)). Falta
+      probarlo en Claude y ChatGPT.
 - [ ] Extensión de *tasks* para los trabajos largos, si los clientes objetivo la soportan.
 - [ ] Alta en los directorios de conectores.
 
@@ -511,8 +512,54 @@ Cada fase se despliega y se usa antes de empezar la siguiente.
 
 | Decisión | Recomendación |
 |---|---|
-| ¿Cuándo se abre el MCP a `standard`? | Lectura al terminar M2; escritura al terminar M3 (con versiones). Audio y render, solo admins mientras minibox sea CPU |
+| ¿Cuándo se abre el MCP a `standard`? | **Decidido (6 dic 2026)**: ya, con todo lo ligero (sección 2). Audio y render, solo admins mientras minibox sea CPU |
 | ¿Separación y transcripción en producción? | Transcripción sí desde M4: Basic Pitch con ONNX pesa ~60 MB y tarda segundos. Separación no: arrastra varios GB (torch) y horas de CPU; reconsiderar con GPU o con un worker fuera de minibox |
 | ¿Qué hacer con el rol `pro`? | Mantenerlo reservado hasta que haya algo que cobrar (audio, cuotas mayores) |
 | ¿Sesión web más corta (S11)? | Sí, junto con M2: el mismo mecanismo de refresh sirve para la web |
 | ¿Comprimir el `.mu6` (E3)? | Hecho en el almacenamiento (M3). Queda comprimir la subida desde el navegador |
+| ¿Mantener la marca «rendered by alphaTab»? | Hoy el fork la quita con un parche. El autor pide no quitarla sin su permiso (cortesía, no licencia). Decide el propietario: pedir permiso, o devolverla discreta al pie del PDF |
+
+---
+
+## 8. Editor: bloque de producto (decidido el 6 dic 2026)
+
+Estado de partida auditado en el código el 6 dic (el `PLAN.md` local estaba desfasado:
+paleta, crear compases y cursor de pentagrama ya existen, con huecos). Por orden de
+impacto:
+
+| # | Pieza | Hoy | Qué falta |
+|---|---|---|---|
+| P1 | **Autoguardado** (E4) | solo el botón Guardar | guardar solo tras una pausa sin cambios, `Ctrl+S`, aviso al cerrar la pestaña con cambios sin guardar, estado visible («Guardado», «Guardando…», «Sin guardar») |
+| P2 | **Repeticiones que suenan** | se editan, pero no se reconstruyen los grupos de repetición: no suenan hasta recargar | `rebuildRepeatGroups()` tras cada cambio de repetición o casilla; «To Coda» en las marcas de salto |
+| P3 | **Navegación con repeticiones** | ←/→ y la línea de tiempo usan posiciones calculadas una vez, sin repeticiones | recalcular tras editar y usar la posición real de reproducción |
+| P4 | **Metrónomo** | tempo y compás fijos, del principio | seguir cambios de tempo y de compás, acentos bien al empezar a mitad de compás y al saltar o repetir |
+| P5 | **Compases incompletos y sobrecargados** | rojo solo si falta, solo pista 1/voz 1 | también los que se pasan, todas las pistas y voces visibles, y cuántos pulsos hay frente a los que caben |
+| P6 | **Borrar compases con el teclado** | solo con botón, de uno en uno | `Supr` sobre un compás vacío o una selección de compases, deshacible |
+| P7 | **Copiar y pegar** | no existe | `Ctrl+C`/`Ctrl+X`/`Ctrl+V` de una selección de pulsos, también entre proyectos |
+| P8 | **Cursor de pentagrama** | falla en sistemas sin notas; ↑↓ sobre nota sube semitonos | anclar con la geometría del pentagrama; ↑↓ por línea/espacio con alteración de la armadura |
+| P9 | **Notación que falta** | sin ligadura de expresión, solo tresillos, sin indicación de tempo | ligadura de expresión, cambios de tempo, staccato, acento, calderón; después bends, slides, ligados de guitarra |
+
+Fuera de este bloque: la decisión de la marca de agua (sección 7), y D.S. con repeticiones.
+Por convención, tras un D.S. o D.C. no se repite salvo que la partitura diga lo
+contrario, así que lo que se describía como fallo puede ser el comportamiento correcto.
+Se comprueba al cerrar P2.
+
+## 9. Visor de partitura en el chat (MCP Apps)
+
+Objetivo: cuando un cliente de IA lee o edita una partitura, mostrarla dentro del chat
+(pentagrama y tablatura renderizados con AlphaTab) y poder **reproducirla en el navegador
+del usuario**, sin CPU del servidor. Para todas las cuentas (es ligero).
+
+- Extensión **MCP Apps**: una herramienta declara un recurso `ui://` con HTML; el cliente
+  lo pinta en un iframe aislado y le pasa el resultado de la herramienta.
+- El HTML carga AlphaTab y la partitura desde `https://mu6.es` con un enlace firmado de
+  lectura (sin la sesión del usuario), declarados en la CSP del recurso.
+- Primero solo lectura y reproducción (rango de compases, pista elegida); editar desde el
+  visor, más adelante.
+- Comprobar qué clientes lo soportan hoy (Claude, ChatGPT) y degradar a texto en los demás.
+
+**Hecho el 6 dic 2026** (sin desplegar): `show_score` + `ui://musix/score-viewer.html`,
+con el SDK de Python (`mcp.server.apps`). Dibuja y reproduce en el navegador dentro de la
+CSP restrictiva de la especificación; el audio va en el hilo principal porque los clientes
+no dejan crear workers desde `blob:`. Pendiente: probarlo en Claude y ChatGPT.
+

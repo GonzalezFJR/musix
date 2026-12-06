@@ -134,9 +134,13 @@ async def upload_raw(token: str, request: Request, repos: Repos, filename: Optio
 
 
 def _attachment(data: bytes, filename: str, mime: str) -> Response:
+    # CORS abierto: el visor del chat (MCP Apps) lee la partitura desde el origen
+    # aislado del cliente. Es seguro porque la credencial es el propio enlace
+    # firmado, no una cookie; nada de `Allow-Credentials`.
     return Response(content=data, media_type=mime,
                     headers={"Content-Disposition": transfer.content_disposition(filename),
-                             "Cache-Control": "private, no-store"})
+                             "Cache-Control": "private, no-store",
+                             "Access-Control-Allow-Origin": "*"})
 
 
 MIME = {".mp3": "audio/mpeg", ".mid": "audio/midi", ".json": "application/json", ".wav": "audio/wav",
