@@ -21,6 +21,8 @@ export interface ShortcutHandlers {
   onContextMenuKey?: () => void;
   /** Ctrl+↑/↓: pista anterior / siguiente. */
   onTrackStep?: (dir: 1 | -1) => void;
+  /** Ctrl+G: ir al compás. */
+  onGoToBar?: () => void;
   onDigit?: (d: number) => void;
   onDelete?: () => void;
   onUndo?: () => void;
@@ -60,6 +62,12 @@ export function useShortcuts(handlers: ShortcutHandlers) {
         if (!h.onCommandPalette) return;
         e.preventDefault();
         h.onCommandPalette();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === "g" || e.key === "G")) {
+        if (!h.onGoToBar || isTyping(e.target)) return;
+        e.preventDefault();
+        h.onGoToBar();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {

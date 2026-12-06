@@ -109,6 +109,10 @@ Panel "Herramientas" en la barra lateral (visible al seleccionar un beat):
   `importer/BinaryStylesheet.ts`.
 - **«Tiempo libre»** en lugar de «Free time» sobre los compases sin métrica
   (`rendering/effects/FreeTimeEffectInfo.ts`).
+- **Cabecera en español** (plantillas por defecto de `Score.defaultHeaderAndFooter` en
+  `model/Score.ts`): «Letra: …», «Música: …», «Letra y música: …», «Transcripción: …»
+  y «Todos los derechos reservados». Los ficheros que traen sus propias plantillas las
+  conservan.
 - Importador/exportador de MuseScore (`importer/MuseScoreImporter.ts`,
   `exporter/MuseScoreExporter.ts`).
 

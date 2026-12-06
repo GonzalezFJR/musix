@@ -817,7 +817,10 @@ export default function ScoreViewer({
       }
       setScoreTitle(score.title || "Sin título");
       setTracks(score.tracks.map((t) => ({ index: t.index, name: t.name || `Pista ${t.index + 1}` })));
-      const shown = (nextVisibleRef.current ?? [0]).filter((i) => i < score.tracks.length);
+      // Visibles: las que pidió el visor o, si cargó otro (renderScore directo), las que
+      // AlphaTab va a pintar (api.tracks ya está fijado al saltar scoreLoaded).
+      const painted = apiRef.current?.tracks.map((t) => t.index) ?? [];
+      const shown = (nextVisibleRef.current ?? (painted.length ? painted : [0])).filter((i) => i < score.tracks.length);
       nextVisibleRef.current = null;
       setSelectedTracks(new Set(shown.length ? shown : score.tracks.slice(0, 1).map((t) => t.index)));
       setTrackPrograms(Object.fromEntries(score.tracks.map((t) => [t.index, t.playbackInfo?.program ?? 0])));
@@ -1290,7 +1293,9 @@ export default function ScoreViewer({
       tracksVersionRef.current = entry.tracksVersion ?? 0;
     }
     try {
-      renderKeeping(alphaTab.model.JsonConverter.jsonToScore(entry.json), selectedTracks);
+      // Se siguen viendo las que se están pintando (el estado puede ir un render atrasado).
+      const painted = api.tracks.map((t) => t.index);
+      renderKeeping(alphaTab.model.JsonConverter.jsonToScore(entry.json), painted.length ? painted : selectedTracks);
       midiDirtyRef.current = true;
     } catch (err) {
       console.error("[edit] loadSnapshot", err);
@@ -3256,6 +3261,7 @@ export default function ScoreViewer({
     onCommandPalette: () => hasScore && setPaletteOpen(true),
     onContextMenuKey: () => hasScore && openMenuForSelection(),
     onTrackStep: (dir) => hasScore && svc.run(dir > 0 ? "track.next" : "track.prev"),
+    onGoToBar: () => hasScore && svc.run("song.goToBar"),
     onDigit: (d) => fretDigit(d),
     onDelete: () => deleteAtCursor(),
     onPlace: () => placeNoteAtCaret(),
@@ -4134,6 +4140,9 @@ export default function ScoreViewer({
     commit: (opts?: { beat?: Beat | null; full?: boolean }) => {
       refresh(opts?.beat ?? null, { full: opts?.full });
       updateSelection();
+      // Las extensiones pueden cambiar los datos de la canción (título incluido).
+      const t = apiRef.current?.score?.title;
+      if (t != null) setScoreTitle(t || "Sin título");
     },
     tracksChanged,
     select: (beat: Beat, string?: number) => {
@@ -4325,7 +4334,7 @@ export default function ScoreViewer({
   );
   const editHelp = (
         <div className="flex justify-end">
-          <Tooltip wide label="Clic en línea/espacio fija la altura · ↑↓ línea/espacio (Mayús: semitono) · Enter coloca · Supr quita nota → posición; en un compás sin notas, lo borra · Mayús+clic o Mayús+←/→ selecciona (también compases enteros) · Ctrl+C/X/V copia, corta y pega en el cursor · . puntillo · → añade posición si el compás no está completo, si no pasa/crea compás">
+          <Tooltip wide label="Clic en línea/espacio fija la altura · ↑↓ línea/espacio (Mayús: semitono) · Enter coloca · Supr quita nota → posición; en un compás sin notas, lo borra · Mayús+clic o Mayús+←/→ selecciona (también compases enteros) · Ctrl+C/X/V copia, corta y pega en el cursor · . puntillo · → añade posición si el compás no está completo, si no pasa/crea compás · Clic derecho o tecla Menú: opciones de lo que hay debajo · Ctrl+K busca cualquier acción · Ctrl+G va a un compás · Ctrl+↑/↓ cambia de pista · Esc quita la selección">
             <span className="flex h-5 w-5 cursor-help items-center justify-center rounded-full border border-ink-600 text-[10px] text-slate-500">
               ?
             </span>
