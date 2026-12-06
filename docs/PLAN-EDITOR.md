@@ -1,8 +1,8 @@
 # Plan: ampliar el editor de µ6
 
-Estado: **propuesta (6 dic 2026)**, pendiente de aprobar. Hecho ya en este paso: edición
-siempre activa con candado por pista, nombre de pista encima del primer sistema y botón
-«Eliminar» en las tarjetas de instrumentos (ver sección 8).
+Estado: **aprobado (6 dic 2026)**. E0 (base) hecho; P1–P4 en curso en paralelo.
+Decisiones: panel con **pestañas**; las pistas con candado **admiten anotaciones**
+(acordes, textos, letra, secciones); las **voces 1–4 van después**.
 
 Lo leen personas y los agentes que implementen cada paquete. Las capturas de referencia
 (un editor de tablaturas de escritorio) sirven **solo como inventario de ideas**: no se
@@ -195,19 +195,15 @@ distinguir con fiabilidad cae al menú del compás.
 
 ## 6. Fases y paquetes en paralelo
 
-| Paquete | Qué | Depende de | Paralelo con |
-|---|---|---|---|
-| **E0 Base** (yo) | Registro de acciones, `ContextMenu`, hit-testing, paleta Ctrl+K, migrar las acciones existentes al registro | — | — |
-| **E1 Clic derecho** | Los menús de la sección 4 con las acciones que ya existen | E0 | E2, E3, E4 |
-| **E2 Pista** | Añadir/duplicar/eliminar/mover pistas (con reindexado de preferencias), afinación y cejilla, qué se ve, pestaña «Pista» | E0 | E1, E3, E4 |
-| **E3 Compás** | Doble barra, anacrusa, compás libre, tresillos genéricos, salto de línea, completar con silencios, marca de símil, pestaña «Compás» | E0 | E1, E2, E4 |
-| **E4 Nota y efectos** | Alteraciones y enarmonía, doble puntillo, 1/32–1/64, ppp/fff, tenuto, fantasma, adornos, trino, trémolo, octava, let ring, nota muerta, armónicos, rasgueo/arpegio, púa, pedal, digitación; pestaña «Nota» contextual | E0 | E1, E2, E3 |
-| **E5 Canción y reproducción** | Metadatos de la canción y clic derecho en el título, conteo de entrada, ir a compás, oír al editar, entrenador de velocidad | E0 | E1–E4 |
-| **E6 Integración** (yo) | Panel con pestañas, repaso visual, pruebas de punta a punta, docs | E1–E5 | — |
-| **Después** | Voces 1–4, digitación automática, notas que caen, reordenar compases arrastrando, editor de curvas de bend | — | — |
-
-Como en los instrumentos, cada paquete trabaja en su carpeta (`editor/ops/<área>`,
-`editor/actions/<área>`) y solo E0/E6 tocan `ScoreViewer.tsx`.
+| Paquete | Carpeta | Qué |
+|---|---|---|
+| **E0 Base** ✅ | `editor/` | Contratos (`types.ts`), registro y menús (`registry.ts`), `ContextMenu`, paleta Ctrl+K, hit-testing, panel con pestañas, acciones existentes (`editor/core/`), candado central. |
+| **P1 Pista** | `editor/track/` | Añadir pista vacía (con instrumento), duplicar, eliminar, mover arriba/abajo (con `svc.tracksChanged`); afinación y cejilla de pistas de cuerda (presets de `instruments/stringLogic/tunings.ts`, opción de conservar alturas recalculando trastes); qué se ve (pentagrama, tablatura, barras); sección «Pista» del panel; menú del nombre de pista. |
+| **P2 Compás** | `editor/bar/` | Doble barra, compás libre, anacrusa, forzar salto de línea, completar con silencios / recortar, marca de símil, multisilencio (opción de vista); clave, armadura, métrica, tempo, repeticiones, vueltas y saltos en el menú del compás; secciones de la pestaña «Compás». |
+| **P3 Nota y efectos** | `editor/note/` | Alteraciones y enarmonía, doble puntillo, 1/64, ppp y fff, tenuto, staccatissimo, nota fantasma, adornos, trino, trémolo, octava (8va…), dejar sonar, nota muerta, armónicos, rasgueo/arpegio, golpe de púa, pedal, digitación izq./der., tresillos genéricos (3, 5, 6, 7, 9); secciones de la pestaña «Nota», contextuales según el instrumento. |
+| **P4 Canción y reproducción** | `editor/song/` | Metadatos (título, subtítulo, artista, álbum, letra/música de, copyright) en la pestaña «Canción» y en el clic derecho del título; conteo de entrada; ir al compás N; oír la nota al editar; entrenador de velocidad en bucle. |
+| **E6 Integración** (yo) | — | Atajos de teclado nuevos, repaso visual, pruebas de punta a punta, docs. |
+| **Después** | | Voces 1–4, digitación automática, notas que caen, reordenar compases arrastrando, editor de curvas de bend. |
 
 ## 7. Riesgos
 
@@ -233,10 +229,33 @@ Como en los instrumentos, cada paquete trabaja en su carpeta (`editor/ops/<área
   AlphaTab): la primera fila ya no se desplaza respecto a las demás.
 - **Eliminar** en la cabecera de cada tarjeta de instrumento.
 
-## 9. Preguntas abiertas
+## 9. Guía para los paquetes (P1–P4)
 
-1. ¿Pestañas en el panel izquierdo (Canción · Pista · Compás · Nota) o bloques plegables
-   como ahora?
-2. Clic derecho en una pista con candado: ¿solo lectura (lo propuesto) o permitir
-   también anotaciones que no cambian las notas (acordes, textos, letra)?
-3. ¿Prioridad de las voces 1–4? Es la pieza más cara.
+- **Solo tu carpeta** (`apps/web/src/editor/<área>/`) y **una línea** en
+  `editor/extensions.ts`. No se toca `ScoreViewer.tsx`, `editor/types.ts` ni
+  `editor/registry.ts`; si falta un servicio, se apunta en el informe final.
+- Tu extensión exporta `EditorExtension` con `actions(svc)` y `sections`.
+  Ids con prefijo de área (`track.duplicate`, `bar.doubleBar`, `note.ghost`, `song.countIn`).
+- **Candado:** marca bien `effect` (`notes` si cambia notas o su sonido; `annotation` para
+  anotaciones; `structure` para compases de toda la partitura). El registro hace el resto.
+- **Editar el modelo:** `svc.snapshot()` antes, luego modificar, luego
+  `svc.commit({ beat, full })` (`full: true` si cambian compases). Para «lo
+  seleccionado» usa `svc.ops.applyToBeats` / `applyToNotes`, que ya hacen las tres cosas.
+- **Menús:** `menus: [{ target, section, submenu?, order? }]`; bloques en
+  `SECTION_ORDER` (`registry.ts`). `when()` devuelve `false` si no aplica (se oculta: p. ej.
+  efectos de cuerda en un piano) o un texto con el motivo si ahora no se puede.
+- **Panel:** `sections: [{ id, tab, title, order, Component }]`; el componente recibe
+  `{ svc, sel, rev }` y debe ser ligero (se repinta con cada cambio de selección). Usa
+  `ToolButton`/`ToolLabel` de `components/viewer/ToolControls.tsx` para encajar.
+- **Lógica pura en ficheros aparte** (`ops.ts`) con tests de vitest (`*.test.ts`) sobre
+  modelos de AlphaTab construidos a mano o con `alphaTex`.
+- **Probar en el navegador**: `npm run build` y `npm test` en `apps/web`; la página de
+  editor sin cuenta `/editor` («Partitura en blanco») sirve para probar sin API.
+- **Exportación:** lo que añadas debe sobrevivir a guardar y recargar (JSON de AlphaTab)
+  y, si el formato lo admite, a exportar a Guitar Pro.
+- Textos de la interfaz en español, sin anglicismos innecesarios.
+
+## 10. Decisiones tomadas
+1. Panel izquierdo con pestañas (Canción · Pista · Compás · Nota).
+2. Con candado se permiten anotaciones (acorde, texto, letra, sección).
+3. Voces 1–4: baja prioridad, después de P1–P4.

@@ -84,7 +84,7 @@ export const DEFAULT_LAYOUT: LayoutConfig = {
 // Orden estable de los bloques al apilarlos en una región.
 export const BLOCK_ORDER: BlockId[] = ["tools", "tracks", "scales"];
 export const BLOCK_LABELS: Record<BlockId, string> = {
-  tools: "Herramientas",
+  tools: "Edición",
   tracks: "Pistas",
   scales: "Escalas",
 };

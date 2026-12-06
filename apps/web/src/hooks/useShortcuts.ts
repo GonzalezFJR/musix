@@ -15,6 +15,10 @@ export interface ShortcutHandlers {
   onToggleLoop?: () => void;
   /** Esc: quita la selección. */
   onEscape?: () => void;
+  /** Ctrl+K: paleta de comandos. */
+  onCommandPalette?: () => void;
+  /** Tecla Menú o Mayús+F10: menú contextual de la selección. */
+  onContextMenuKey?: () => void;
   onDigit?: (d: number) => void;
   onDelete?: () => void;
   onUndo?: () => void;
@@ -47,6 +51,19 @@ export function useShortcuts(handlers: ShortcutHandlers) {
         if (!h.onSave) return;
         e.preventDefault();
         if (!e.repeat) h.onSave();
+        return;
+      }
+      // Paleta de comandos (también desde un campo de texto).
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === "k" || e.key === "K")) {
+        if (!h.onCommandPalette) return;
+        e.preventDefault();
+        h.onCommandPalette();
+        return;
+      }
+      if ((e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) && !isTyping(e.target)) {
+        if (!h.onContextMenuKey) return;
+        e.preventDefault();
+        h.onContextMenuKey();
         return;
       }
       // Deshacer / rehacer (también funciona con foco en controles).

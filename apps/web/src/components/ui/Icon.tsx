@@ -56,7 +56,8 @@ export type IconName =
   | "fileImport"
   | "history"
   | "lock"
-  | "unlock";
+  | "unlock"
+  | "search";
 
 const P = {
   fill: "none",
@@ -354,6 +355,13 @@ const PATHS: Record<IconName, React.ReactNode> = {
     <g {...P}>
       <path d="M7 3.5h6.5L18 8v11.5a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1Z" />
       <path d="M13.5 3.5V8H18" />
+    </g>
+  ),
+  // Lupa (buscar acción).
+  search: (
+    <g {...P}>
+      <circle cx="10.5" cy="10.5" r="5.5" />
+      <path d="M15 15l4.5 4.5" />
     </g>
   ),
   // Candado cerrado (pista bloqueada).

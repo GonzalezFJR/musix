@@ -60,6 +60,13 @@ import Menu, { MenuItem } from "./ui/Menu";
 import Modal from "./ui/Modal";
 import MetronomeSettings from "./viewer/MetronomeSettings";
 import InstrumentDock from "../instruments/InstrumentDock";
+import CommandPalette from "../editor/CommandPalette";
+import ContextMenu from "../editor/ContextMenu";
+import EditorPanel from "../editor/EditorPanel";
+import { EXTENSIONS } from "../editor/extensions";
+import { hitTest } from "../editor/hitTest";
+import { buildMenu, paletteEntries, type MenuNode } from "../editor/registry";
+import type { EditorSelection, EditorServices, EditorTab, HitTarget } from "../editor/types";
 import InstrumentsPanel from "../instruments/InstrumentsPanel";
 import { availableAnnotations, summarizeTracks, TRACK_PALETTE } from "../instruments/frames";
 import {
@@ -475,6 +482,24 @@ export default function ScoreViewer({
   // Instrumentos animados (por proyecto) y dock (global).
   const [visualizers, setVisualizers] = useState<VisualizerConfig[] | null>(() => loadPrefs(projectId).visualizers);
   const [lockedTracks, setLockedTracks] = useState<number[]>(() => loadPrefs(projectId).lockedTracks);
+  // Panel de edición (pestañas), menú contextual, paleta de comandos y diálogos de extensiones.
+  const [editorTab, setEditorTab] = useState<EditorTab>(
+    () => (localStorage.getItem("musix_editor_tab") as EditorTab | null) ?? "note",
+  );
+  const [tabPinned, setTabPinned] = useState(() => localStorage.getItem("musix_editor_tab_pinned") === "1");
+  const tabPinnedRef = useRef(tabPinned);
+  tabPinnedRef.current = tabPinned;
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: MenuNode[]; title?: string } | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [extDialog, setExtDialog] = useState<{
+    title: string;
+    width?: number;
+    render: (close: () => void) => ReactNode;
+  } | null>(null);
+  useEffect(() => {
+    localStorage.setItem("musix_editor_tab", editorTab);
+    localStorage.setItem("musix_editor_tab_pinned", tabPinned ? "1" : "0");
+  }, [editorTab, tabPinned]);
   const [instrumentsUi, setInstrumentsUi] = useState(loadInstrumentsUi);
   const [instrumentFocus, setInstrumentFocus] = useState<string | null>(null);
   const [narrow, setNarrow] = useState(() => window.matchMedia("(max-width: 767px)").matches);
@@ -878,16 +903,8 @@ export default function ScoreViewer({
     });
     // Beat actualmente sonando → resaltado en la vista de letra (verso + pulso/acorde).
     api.playedBeatChanged.on((beat) => setPlayedBeat(beat));
-    api.noteMouseDown.on((note) => {
-      if (!lockedBeat(note.beat)) selectNote(note);
-    });
+    api.noteMouseDown.on((note) => selectNote(note));
     api.beatMouseDown.on((beat) => {
-      const locked = lockedBeat(beat);
-      if (locked) {
-        dragStartRef.current = null;
-        showToast(`«${locked}» está bloqueada · quita el candado para editarla`);
-        return;
-      }
       // Mayús+clic: amplía la selección desde el ancla (o el cursor) hasta este beat,
       // en la misma voz y pentagrama; sirve para seleccionar compases enteros.
       const anchor = dragStartRef.current ?? cursorRef.current.beat;
@@ -913,6 +930,11 @@ export default function ScoreViewer({
     // Captura la Y del clic (fase de captura, antes que AlphaTab) para poder fijar el
     // tono según la altura donde se pincha en el pentagrama (líneas/espacios).
     const onDown = (e: MouseEvent) => {
+      if (e.button === 2) {
+        e.stopPropagation(); // el clic derecho lo atiende el menú contextual
+        return;
+      }
+      if (e.button === 0) followTab(e.clientX, e.clientY);
       clickClientYRef.current = e.clientY;
       clickShiftRef.current = e.shiftKey;
       draggingRef.current = true;
@@ -1509,10 +1531,18 @@ export default function ScoreViewer({
   function toggleLock(index: number) {
     const locking = !lockedTracks.includes(index);
     setLockedTracks((prev) => (locking ? [...prev, index].sort((a, b) => a - b) : prev.filter((i) => i !== index)));
-    if (locking) {
-      lockedRef.current = new Set([...lockedRef.current, index]);
-      if (lockedBeat(cursorRef.current.beat)) clearSelection();
-    }
+    const next = new Set(lockedRef.current);
+    if (locking) next.add(index);
+    else next.delete(index);
+    lockedRef.current = next;
+  }
+  // Las pistas con candado admiten anotaciones (acorde, texto, letra, sección) pero no
+  // cambios en sus notas: las operaciones que las tocan empiezan por aquí.
+  function blockLocked(): boolean {
+    const name = lockedBeat(cursorRef.current.beat) ?? multiBeatsRef.current.map(lockedBeat).find(Boolean) ?? null;
+    if (!name) return false;
+    showToast(`«${name}» está bloqueada: solo admite anotaciones (acordes, textos, letra)`);
+    return true;
   }
   function selectNote(note: Note) {
     caretStepRef.current = null;
@@ -1585,6 +1615,13 @@ export default function ScoreViewer({
       console.error("[edit] refresh", err);
     }
     markDirty();
+    for (const cb of editListenersRef.current) {
+      try {
+        cb(beat ?? null);
+      } catch (err) {
+        console.error("[edit] onEdit", err);
+      }
+    }
   }
   // Antes de recalcular tras una edición: quita los enlaces entre notas que apuntan a
   // notas que ya no están (borradas, pegadas encima…) y deja a cero los que AlphaTab
@@ -1627,6 +1664,7 @@ export default function ScoreViewer({
     }
   }
   function setFret(value: number) {
+    if (blockLocked()) return;
     const { beat, string } = cursorRef.current;
     if (!beat) return;
     snapshot();
@@ -1668,6 +1706,7 @@ export default function ScoreViewer({
   // pistas); si no, elimina la posición (el beat). Con selección múltiple, ver
   // deleteSelection. Sin diálogos: Ctrl+Z deshace.
   function deleteAtCursor() {
+    if (blockLocked()) return;
     if (multiBeatsRef.current.length > 1) {
       deleteSelection();
       return;
@@ -1735,6 +1774,7 @@ export default function ScoreViewer({
   // pasan a silencios; un compás seleccionado entero queda como silencio de compás);
   // 2º, si ya no había notas, borra los compases que han quedado vacíos.
   function deleteSelection() {
+    if (blockLocked()) return;
     const sel = multiBeatsRef.current;
     if (sel.length < 2) return;
     snapshot();
@@ -1819,6 +1859,7 @@ export default function ScoreViewer({
   // texto para el portapapeles del sistema; también queda en memoria. `cut`: además
   // vacía lo copiado (como el primer Supr), en un solo paso de deshacer.
   function copySelection(cut: boolean): string | null {
+    if (cut && blockLocked()) return null;
     const beats = targetBeats();
     if (!beats.length) return null;
     const clip = copyBeats(beats);
@@ -1870,6 +1911,7 @@ export default function ScoreViewer({
   // En cuerda recalcula cuerda/traste con la afinación de destino; lo que no cabe se
   // omite y se avisa. Un solo paso de deshacer.
   function pasteClip(clip: Clip) {
+    if (blockLocked()) return;
     const cur = cursorRef.current.beat;
     const score = apiRef.current?.score;
     if (!cur || !score) return;
@@ -2034,6 +2076,7 @@ export default function ScoreViewer({
   // caret por paso diatónico mostrando la cabeza fantasma; Enter coloca la nota.
   // Con selección múltiple, mueven todas las notas seleccionadas.
   function changePitch(delta: 1 | -1, chromatic = false) {
+    if (blockLocked()) return;
     if (multiBeatsRef.current.length > 1) {
       const notes = multiBeatsRef.current.flatMap((b) => b.notes ?? []).filter((n) => !n.isPercussion);
       if (!notes.length) return;
@@ -2116,6 +2159,7 @@ export default function ScoreViewer({
   // elige la cuerda (preferente la del cursor) y calcula el traste (con cejilla y
   // transposición); si no hay, octave/tone.
   function placeNoteAtCaret() {
+    if (blockLocked()) return;
     const { beat, string } = cursorRef.current;
     if (!beat || noteAt(beat, string) || !isPitched(beat)) return;
     const bar = (beat as any).voice.bar;
@@ -2387,10 +2431,12 @@ export default function ScoreViewer({
   // "Heredar" (quitar cambio): devuelve clave/armadura/métrica del compás actual al
   // valor del compás anterior, fusionando el cambio. No procede en el primer compás.
   function inheritClef() {
+    if (blockLocked()) return;
     const prev = (cursorRef.current.beat as any)?.voice?.bar?.previousBar;
     if (prev) setClef(prev.clef);
   }
   function inheritKeySignature() {
+    if (blockLocked()) return;
     const prev = (cursorRef.current.beat as any)?.voice?.bar?.previousBar;
     if (prev) setKeySignature(prev.keySignature as unknown as number);
   }
@@ -2477,6 +2523,7 @@ export default function ScoreViewer({
     if (beat && noteAt(beat, string)) setDuration(value);
   }
   function setDuration(value: alphaTab.model.Duration) {
+    if (blockLocked()) return;
     const beat = cursorRef.current.beat;
     if (!beat) return;
     snapshot();
@@ -2492,6 +2539,7 @@ export default function ScoreViewer({
   }
   // ── Herramientas: dinámica, tresillo, ligadura, clave, tonalidad, métrica ──────
   function toggleTriplet() {
+    if (blockLocked()) return;
     const beat = cursorRef.current.beat;
     if (!beat) return;
     snapshot();
@@ -2507,6 +2555,7 @@ export default function ScoreViewer({
   // Liga la nota seleccionada con el siguiente beat: la nota destino (misma cuerda/
   // altura) se marca como destino de ligadura. Si no existe, se crea con la misma altura.
   function toggleTie() {
+    if (blockLocked()) return;
     const { beat, string } = cursorRef.current;
     const note = noteAt(beat, string);
     if (!beat || !note) return;
@@ -2535,6 +2584,7 @@ export default function ScoreViewer({
   // Clave/tonalidad/métrica se propagan de este compás EN ADELANTE hasta el siguiente
   // cambio (convención musical), no solo al compás aislado.
   function setClef(value: alphaTab.model.Clef) {
+    if (blockLocked()) return;
     const bar = (cursorRef.current.beat as any)?.voice?.bar;
     if (!bar) return;
     snapshot();
@@ -2543,6 +2593,7 @@ export default function ScoreViewer({
     refresh(cursorRef.current.beat, { full: true });
   }
   function setKeySignature(value: number) {
+    if (blockLocked()) return;
     const bar = (cursorRef.current.beat as any)?.voice?.bar;
     if (!bar) return;
     snapshot();
@@ -2568,6 +2619,7 @@ export default function ScoreViewer({
     refresh(cursorRef.current.beat, { full: true });
   }
   function setCrescendo(value: number) {
+    if (blockLocked()) return;
     const beat = cursorRef.current.beat;
     if (!beat) return;
     snapshot();
@@ -2578,6 +2630,7 @@ export default function ScoreViewer({
   }
   // Puntillo: cicla 0→1→2→0 en el beat señalado (tecla "." y botón).
   function cycleDots() {
+    if (blockLocked()) return;
     const beat = cursorRef.current.beat;
     if (!beat) return;
     snapshot();
@@ -2588,7 +2641,7 @@ export default function ScoreViewer({
     const next = placeDots ? 0 : 1;
     setPlaceDots(next);
     const { beat, string } = cursorRef.current;
-    if (beat && noteAt(beat, string)) {
+    if (beat && noteAt(beat, string) && !blockLocked()) {
       snapshot();
       beat.dots = next;
       refresh(beat);
@@ -2689,6 +2742,7 @@ export default function ScoreViewer({
     set: (n: Note, on: boolean) => void,
     only: (n: Note) => boolean = () => true,
   ) {
+    if (blockLocked()) return;
     const notes = markNotes(scope).filter(only);
     if (!notes.length) {
       showToast("Selecciona una nota");
@@ -2730,6 +2784,7 @@ export default function ScoreViewer({
   }
   // Bend simple: sube `value` cuartos de tono (2 = ½ tono, 4 = 1 tono) y se mantiene.
   function toggleBend(value: number) {
+    if (blockLocked()) return;
     const M = alphaTab.model;
     toggleNoteMark(
       "note",
@@ -2748,6 +2803,7 @@ export default function ScoreViewer({
   }
   // Calderón sobre el beat (todas las pistas: se guarda en el compás por su posición).
   function toggleFermata() {
+    if (blockLocked()) return;
     const beats = targetBeats();
     const score = apiRef.current?.score;
     if (!beats.length || !score) return;
@@ -2779,6 +2835,7 @@ export default function ScoreViewer({
   // voz; con selección múltiple, de la primera a la última nota seleccionadas. Si ya
   // empieza una, se quita.
   function toggleSlur() {
+    if (blockLocked()) return;
     const sel = multiBeatsRef.current;
     const { beat, string } = cursorRef.current;
     if (!beat) return;
@@ -2885,7 +2942,7 @@ export default function ScoreViewer({
   // Clic en un pulso de la vista de letra: lo selecciona (para editar con T) y, si no
   // está sonando, sitúa la reproducción en él.
   function pickBeatFromLyrics(beat: Beat) {
-    if (!lockedBeat(beat)) selectBeat(beat);
+    selectBeat(beat);
     const api = apiRef.current;
     if (api && !playing) {
       ensureMidiFresh();
@@ -3025,6 +3082,7 @@ export default function ScoreViewer({
   }
   // Aplica `fn` a cada beat objetivo con un único snapshot y un refresh final.
   function applyToTargets(fn: (b: Beat) => void, full = false) {
+    if (blockLocked()) return;
     const beats = targetBeats();
     if (!beats.length) return;
     snapshot();
@@ -3043,6 +3101,7 @@ export default function ScoreViewer({
     }
   }
   function transposeSelection(delta: 1 | -1) {
+    if (blockLocked()) return;
     if (multiBeatsRef.current.length > 1) {
       applyToTargets((b) => b.notes?.forEach((n) => shiftNote(n, delta)));
     } else {
@@ -3063,6 +3122,7 @@ export default function ScoreViewer({
   }
   // Ligadura en lote: liga cada beat con el siguiente del voice.
   function applyTieAll() {
+    if (blockLocked()) return;
     const beats = targetBeats();
     if (!beats.length) return;
     snapshot();
@@ -3123,6 +3183,8 @@ export default function ScoreViewer({
     onToggleInstruments: () => hasScore && toggleInstruments(),
     onToggleLoop: toggleLoop,
     onEscape: clearSelection,
+    onCommandPalette: () => hasScore && setPaletteOpen(true),
+    onContextMenuKey: () => hasScore && openMenuForSelection(),
     onDigit: (d) => fretDigit(d),
     onDelete: () => deleteAtCursor(),
     onPlace: () => placeNoteAtCaret(),
@@ -3862,10 +3924,295 @@ export default function ScoreViewer({
 
   // ── Bloques de panel (ubicables por región) ────────────────────
   // Bloque "Herramientas": Edición (figura/compases) + propiedades del beat/compás.
-  const toolsBlockContent = (
+  // ── Editor ampliable: servicios para las extensiones (editor/) ──
+  // Abren los diálogos de anotación con lo que ya tiene el beat del cursor.
+  function openTextAnnot() {
+    const beat = cursorRef.current.beat;
+    if (!beat) return;
+    setTextDraft(beat.text ?? "");
+    setAnnotModal("text");
+  }
+  function openLyricAnnot() {
+    const beat = cursorRef.current.beat;
+    if (!beat) return;
+    setLyricDraft(beat.lyrics?.[0] ?? "");
+    setAnnotModal("lyric");
+  }
+  function openChordAnnot() {
+    const beat = cursorRef.current.beat;
+    if (!beat) return;
+    const s = parseChordId(beat.chordId ?? null);
+    setChordDraft(s?.kind === "known" ? { root: s.root, quality: s.quality } : { root: null, quality: "maj" });
+    setCustomDraft(s?.kind === "custom" ? s.text : "");
+    setAnnotModal("chord");
+  }
+  function openSectionAnnot() {
+    const mb = (cursorRef.current.beat as any)?.voice?.bar?.masterBar;
+    if (!mb) return;
+    setSectionDraft(mb.section?.text ?? "");
+    setAnnotModal("section");
+  }
+  function editorSelection(): EditorSelection {
+    const { beat, string } = cursorRef.current;
+    const bar = (beat as any)?.voice?.bar as alphaTab.model.Bar | undefined;
+    const track = bar?.staff?.track ?? null;
+    const beats = multiBeatsRef.current.length > 1 ? multiBeatsRef.current : [];
+    let barRange: EditorSelection["barRange"] = null;
+    if (beats.length) {
+      const idx = beats.map((b) => (b as any).voice.bar.index as number);
+      barRange = { start: Math.min(...idx), end: Math.max(...idx) };
+    } else if (bar) barRange = { start: bar.index, end: bar.index };
+    return {
+      beat,
+      note: beat ? noteAt(beat, string) : null,
+      string,
+      beats,
+      barIndex: bar?.index ?? null,
+      barRange,
+      track,
+      locked: !!track && lockedRef.current.has(track.index),
+    };
+  }
+  // La lista de pistas cambió (añadir/borrar/mover): reindexa lo guardado por pista y
+  // recarga. Las prefs se escriben ya en localStorage porque scoreLoaded las relee.
+  function tracksChanged(map: (oldIndex: number) => number | null) {
+    const api = apiRef.current;
+    if (!api?.score) return;
+    function remapRec<T>(rec: Record<number, T>): Record<number, T> {
+      const out: Record<number, T> = {};
+      for (const [k, v] of Object.entries(rec)) {
+        const n = map(Number(k));
+        if (n != null) out[n] = v;
+      }
+      return out;
+    }
+    const colors = remapRec(trackColors);
+    const instruments = remapRec(trackInstruments);
+    const descriptions = remapRec(trackDescriptions);
+    const locked = lockedTracks.map(map).filter((n): n is number => n != null).sort((a, b) => a - b);
+    const vis =
+      visualizers?.map((v) => ({
+        ...v,
+        sources: v.sources
+          .map((src) => ({ ...src, track: map(src.track) }))
+          .filter((src): src is typeof src & { track: number } => src.track != null),
+      })) ?? null;
+    setTrackColors(colors);
+    setTrackInstruments(instruments);
+    setTrackDescriptions(descriptions);
+    setLockedTracks(locked);
+    lockedRef.current = new Set(locked);
+    setVisualizers(vis);
+    setMutedTracks((prev) => new Set([...prev].map(map).filter((n): n is number => n != null)));
+    setSoloTrack((prev) => (prev == null ? null : map(prev)));
+    try {
+      localStorage.setItem(
+        prefsKey(projectId),
+        JSON.stringify({ ...loadPrefs(projectId), trackColors: colors, instruments, descriptions, lockedTracks: locked, visualizers: vis }),
+      );
+    } catch {
+      /* ignore */
+    }
+    freshLoadRef.current = false;
+    api.score.finish(api.settings);
+    const json = alphaTab.model.JsonConverter.scoreToJson(api.score);
+    api.renderScore(alphaTab.model.JsonConverter.jsonToScore(json));
+    midiDirtyRef.current = true;
+    markDirty();
+  }
+  // Objeto estable (las extensiones lo guardan); sus métodos se renuevan en cada render.
+  const svcRef = useRef<EditorServices | null>(null);
+  const editListenersRef = useRef(new Set<(beat: Beat | null) => void>());
+  const svc: EditorServices = (svcRef.current ??= {} as EditorServices);
+  Object.assign(svc, {
+    api: () => apiRef.current,
+    score: () => apiRef.current?.score ?? null,
+    selection: editorSelection,
+    isLocked: (i: number) => lockedRef.current.has(i),
+    trackUi: (i: number) => ({
+      visible: selectedTracks.has(i),
+      muted: mutedTracks.has(i),
+      solo: soloTrack === i,
+      locked: lockedRef.current.has(i),
+      color: colorOf(i),
+    }),
+    notation: () => chordNotation,
+    snapshot,
+    commit: (opts?: { beat?: Beat | null; full?: boolean }) => {
+      refresh(opts?.beat ?? null, { full: opts?.full });
+      updateSelection();
+    },
+    tracksChanged,
+    select: (beat: Beat, string?: number) => {
+      setSel([]);
+      dragStartRef.current = beat;
+      clickClientYRef.current = null;
+      selectBeat(beat);
+      if (string != null) {
+        cursorRef.current = { beat, string };
+        updateSelection();
+      }
+    },
+    selectRange: (a: Beat, b: Beat) => {
+      dragStartRef.current = a;
+      selectBeat(b);
+      setSel(a === b ? [] : beatsBetween(a, b));
+    },
+    clearSelection,
+    seekTo: (beat: Beat) => {
+      const api = apiRef.current;
+      if (!api) return;
+      ensureMidiFresh();
+      seekTo(api.tickCache?.getBeatStart(beat) || beat.absolutePlaybackStart);
+    },
+    toast: showToast,
+    openDialog: (o: { title: string; width?: number; render: (close: () => void) => ReactNode }) => setExtDialog(o),
+    showTab: (t: EditorTab) => setEditorTab(t),
+    run: (id: string) => {
+      const a = editorActionsRef.current.find((x) => x.id === id);
+      if (a) {
+        const c = { svc, sel: editorSelection() };
+        if (a.when?.(c) !== false) a.run(c);
+      }
+    },
+    ops: {
+      insertBar: insertBarRelative,
+      appendBar: appendBarAndSelect,
+      deleteBar: deleteCurrentBar,
+      setDuration,
+      toggleDot: cycleDots,
+      toggleTriplet: () => (multiBeatsRef.current.length > 1 ? applyTripletAll() : toggleTriplet()),
+      toggleTie: () => (multiBeatsRef.current.length > 1 ? applyTieAll() : toggleTie()),
+      setDynamics: applyDynamicsAll,
+      transposeSelection,
+      deleteAtCursor,
+      placeNote: placeNoteAtCaret,
+      copy: () => {
+        const t = copySelection(false);
+        if (t) navigator.clipboard?.writeText?.(t).catch(() => {});
+      },
+      cut: () => {
+        const t = copySelection(true);
+        if (t) navigator.clipboard?.writeText?.(t).catch(() => {});
+      },
+      paste: () => {
+        const read = navigator.clipboard?.readText?.();
+        if (read) read.then((t) => pasteFromText(t), () => pasteFromText(null));
+        else pasteFromText(null);
+      },
+      openChord: openChordAnnot,
+      openText: openTextAnnot,
+      openLyric: openLyricAnnot,
+      openSection: openSectionAnnot,
+      openTrackSettings: (i: number) => setTrackModal(i),
+      openProjectSettings: openSettings,
+      showOnlyTrack,
+      toggleTrackVisible: toggleTrack,
+      toggleMute,
+      toggleSolo,
+      toggleLock,
+      toggleLoop,
+      setClef,
+      setKeySignature,
+      setTimeSignature,
+      setTempo,
+      toggleRepeatStart,
+      toggleRepeatEnd,
+      toggleEnding,
+      applyToBeats: (fn: (b: Beat) => void, opts?: { full?: boolean }) => applyToTargets(fn, opts?.full),
+      applyToNotes: (fn: (n: Note) => void, opts?: { scope?: "beat" | "note"; full?: boolean }) => {
+        if (blockLocked()) return;
+        const notes = markNotes(opts?.scope ?? "beat");
+        if (!notes.length) return;
+        snapshot();
+        notes.forEach(fn);
+        updateSelection();
+        refresh(cursorRef.current.beat, { full: opts?.full || multiBeatsRef.current.length > 1 });
+      },
+      playPause,
+      setSpeed: changeSpeed,
+    },
+    speed: () => speed,
+    onEdit: (cb: (beat: Beat | null) => void) => {
+      editListenersRef.current.add(cb);
+      return () => editListenersRef.current.delete(cb);
+    },
+  } satisfies EditorServices);
+  const editorActions = useMemo(() => EXTENSIONS.flatMap((e) => e.actions?.(svc) ?? []), [svc]);
+  const editorActionsRef = useRef(editorActions);
+  editorActionsRef.current = editorActions;
+  const editorSections = useMemo(() => EXTENSIONS.flatMap((e) => e.sections ?? []), []);
+
+  // Pestaña que sigue a la selección (clic izquierdo en la partitura), salvo fijada.
+  function followTab(clientX: number, clientY: number) {
+    const api = apiRef.current;
+    const surf = containerRef.current;
+    if (tabPinnedRef.current || !api?.score || !surf) return;
+    const hit = hitTest(api, surf, clientX, clientY);
+    const tab: Partial<Record<HitTarget["kind"], EditorTab>> = {
+      note: "note",
+      beat: "note",
+      selection: "note",
+      bar: "bar",
+      trackName: "track",
+      title: "song",
+    };
+    const t = tab[hit.kind];
+    if (t) setEditorTab(t);
+  }
+  // Clic derecho: selecciona lo que hay debajo (salvo dentro de la selección múltiple)
+  // y abre el menú de ese sitio.
+  function onScoreContextMenu(e: React.MouseEvent) {
+    const api = apiRef.current;
+    const surf = containerRef.current;
+    if (!api?.score || !surf) return;
+    e.preventDefault();
+    const hit = hitTest(api, surf, e.clientX, e.clientY, multiBeatsRef.current);
+    if (hit.kind === "note" && hit.note) {
+      setSel([]);
+      dragStartRef.current = hit.note.beat;
+      selectNote(hit.note);
+    } else if ((hit.kind === "beat" || hit.kind === "bar") && hit.beat) {
+      setSel([]);
+      dragStartRef.current = hit.beat;
+      clickClientYRef.current = hit.kind === "beat" ? e.clientY : null; // altura del clic → nota a colocar
+      selectBeat(hit.beat);
+    }
+    openMenuFor(hit);
+  }
+  function openMenuFor(hit: HitTarget) {
+    const sel = editorSelection();
+    const items = buildMenu(editorActions, { svc, sel, target: hit });
+    if (!items.length) return;
+    const trackLabel = (i?: number) => (i != null ? tracks.find((t) => t.index === i)?.name : undefined);
+    const title =
+      hit.kind === "trackName"
+        ? trackLabel(hit.trackIndex)
+        : hit.kind === "title"
+          ? "Partitura"
+          : hit.kind === "selection"
+            ? `${sel.beats.length} posiciones`
+            : hit.barIndex != null
+              ? [`Compás ${hit.barIndex + 1}`, trackLabel(hit.trackIndex)].filter(Boolean).join(" · ")
+              : undefined;
+    setCtxMenu({ x: hit.clientX, y: hit.clientY, items, title });
+  }
+  // Tecla Menú o Mayús+F10: el menú de la selección actual, junto al cursor.
+  function openMenuForSelection() {
+    const surf = containerRef.current;
+    if (!surf) return;
+    const r = surf.getBoundingClientRect();
+    const sel = editorSelection();
+    const box = overlay?.box;
+    const x = box ? r.left + box.x + box.w : r.left + 40;
+    const y = box ? r.top + box.y + box.h / 2 : r.top + 40;
+    const kind: HitTarget["kind"] = sel.beats.length > 1 ? "selection" : sel.note ? "note" : sel.beat ? "beat" : "page";
+    openMenuFor({ kind, beat: sel.beat, note: sel.note, barIndex: sel.barIndex ?? undefined, trackIndex: sel.track?.index, clientX: x, clientY: y });
+  }
+
+  // Pestañas del panel de edición: lo propio del visor; las extensiones añaden secciones.
+  const selectionInfo = (
     <>
-      <div className="px-3 py-3">
-        <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-accent-soft">Edición</h4>
         {multiBeats.length > 1 ? (
           <p className="mb-2 flex items-center justify-between gap-2 rounded bg-accent/15 px-2 py-1 text-xs text-accent-soft ring-1 ring-accent/40">
             <span>
@@ -3884,6 +4231,20 @@ export default function ScoreViewer({
             Clic en una nota o compás. Arrastra para seleccionar varias.
           </p>
         )}
+    </>
+  );
+  const editHelp = (
+        <div className="flex justify-end">
+          <Tooltip wide label="Clic en línea/espacio fija la altura · ↑↓ línea/espacio (Mayús: semitono) · Enter coloca · Supr quita nota → posición; en un compás sin notas, lo borra · Mayús+clic o Mayús+←/→ selecciona (también compases enteros) · Ctrl+C/X/V copia, corta y pega en el cursor · . puntillo · → añade posición si el compás no está completo, si no pasa/crea compás">
+            <span className="flex h-5 w-5 cursor-help items-center justify-center rounded-full border border-ink-600 text-[10px] text-slate-500">
+              ?
+            </span>
+          </Tooltip>
+        </div>
+  );
+  const noteTabContent = (
+    <div className="px-3 py-3">
+      {selectionInfo}
         <div className="mb-2">
           <ToolLabel>Figura a colocar</ToolLabel>
           <div className="flex flex-wrap gap-1">
@@ -3908,133 +4269,8 @@ export default function ScoreViewer({
             </ToolButton>
           </div>
         </div>
-        <div className="mb-2">
-          <ToolLabel>Compases</ToolLabel>
-          <div className="flex flex-wrap gap-1">
-            <ToolButton
-              title="Insertar compás antes"
-              desc="Nuevo compás vacío justo antes del actual"
-              disabled={!selection?.hasBeat}
-              onClick={() => insertBarRelative("before")}
-            >
-              <Icon name="barInsertBefore" size={18} />
-            </ToolButton>
-            <ToolButton
-              title="Insertar compás después"
-              desc="Nuevo compás vacío justo después del actual"
-              disabled={!selection?.hasBeat}
-              onClick={() => insertBarRelative("after")}
-            >
-              <Icon name="barInsertAfter" size={18} />
-            </ToolButton>
-            <ToolButton
-              title="Añadir compás al final"
-              desc="Crea un compás vacío al final (también con → en el último pulso)"
-              onClick={appendBarAndSelect}
-            >
-              <Icon name="barAppend" size={18} />
-            </ToolButton>
-            <ToolButton
-              title="Eliminar el compás actual"
-              desc="Borra el compás en todas las pistas"
-              disabled={!selection?.hasBeat}
-              onClick={deleteCurrentBar}
-            >
-              <Icon name="trash" size={17} />
-            </ToolButton>
-          </div>
-          {selection?.hasBeat && (
-            <div className="mt-1.5 flex flex-wrap items-center gap-1">
-              <Tooltip label="Clave" desc="Cambia la clave desde este compás. «Heredar» quita el cambio.">
-                <span className="inline-flex items-center gap-1 rounded bg-ink-700 pl-1.5">
-                  <Icon name="clef" size={14} className="text-slate-400" />
-                  <select
-                    aria-label="Clave"
-                    className="rounded bg-ink-700 py-1 pr-1 text-xs text-slate-200"
-                    value={selection.clef}
-                    onChange={(e) => (e.target.value === "inherit" ? inheritClef() : setClef(Number(e.target.value)))}
-                  >
-                    {CLEFS.map((c) => (
-                      <option key={c.label} value={c.value}>
-                        {c.label}
-                      </option>
-                    ))}
-                    {selection.bar !== 1 && <option value="inherit">↺ heredar</option>}
-                  </select>
-                </span>
-              </Tooltip>
-              <Tooltip label="Armadura" desc="Tonalidad (sostenidos/bemoles) desde este compás. «Heredar» quita el cambio.">
-                <span className="inline-flex items-center gap-1 rounded bg-ink-700 pl-1.5">
-                  <Icon name="keySignature" size={14} className="text-slate-400" />
-                  <select
-                    aria-label="Armadura"
-                    className="rounded bg-ink-700 py-1 pr-1 text-xs text-slate-200"
-                    value={selection.keySig}
-                    onChange={(e) =>
-                      e.target.value === "inherit" ? inheritKeySignature() : setKeySignature(Number(e.target.value))
-                    }
-                  >
-                    {KEYS.map((k) => (
-                      <option key={k.value} value={k.value}>
-                        {k.label}
-                      </option>
-                    ))}
-                    {selection.bar !== 1 && <option value="inherit">↺ heredar</option>}
-                  </select>
-                </span>
-              </Tooltip>
-              <Tooltip label="Compás (métrica)" desc="Numerador/denominador desde este compás.">
-                <span className="inline-flex items-center gap-1 rounded bg-ink-700 px-1.5 py-0.5">
-                  <Icon name="meter" size={14} className="text-slate-400" />
-                  <input
-                    type="number"
-                    min={1}
-                    max={32}
-                    aria-label="Numerador del compás"
-                    value={selection.timeNum}
-                    onChange={(e) => setTimeSignature(Number(e.target.value), selection.timeDen)}
-                    className="w-9 rounded bg-ink-800 px-1 py-0.5 text-center text-xs text-slate-200"
-                  />
-                  <span className="text-slate-500">/</span>
-                  <select
-                    aria-label="Denominador del compás"
-                    className="rounded bg-ink-800 px-1 py-0.5 text-xs text-slate-200"
-                    value={selection.timeDen}
-                    onChange={(e) => setTimeSignature(selection.timeNum, Number(e.target.value))}
-                  >
-                    {[1, 2, 4, 8, 16, 32].map((d) => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
-                    ))}
-                  </select>
-                </span>
-              </Tooltip>
-              {selection.bar !== 1 && (
-                <ToolButton
-                  title="Heredar métrica anterior"
-                  desc="Quita el cambio de compás (vuelve a la métrica previa)"
-                  onClick={inheritTimeSignature}
-                >
-                  <Icon name="undo" size={15} />
-                </ToolButton>
-              )}
-            </div>
-          )}
-        </div>
-        <div className="flex justify-end">
-          <Tooltip wide label="Clic en línea/espacio fija la altura · ↑↓ línea/espacio (Mayús: semitono) · Enter coloca · Supr quita nota → posición; en un compás sin notas, lo borra · Mayús+clic o Mayús+←/→ selecciona (también compases enteros) · Ctrl+C/X/V copia, corta y pega en el cursor · . puntillo · → añade posición si el compás no está completo, si no pasa/crea compás">
-            <span className="flex h-5 w-5 cursor-help items-center justify-center rounded-full border border-ink-600 text-[10px] text-slate-500">
-              ?
-            </span>
-          </Tooltip>
-        </div>
-      </div>
-
       {selection?.hasBeat && (
-        <div className="border-t border-ink-700 px-3 py-3">
-          <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-accent-soft">Herramientas</h4>
-
+        <>
           <div className="mb-2">
             <ToolLabel>Dinámica</ToolLabel>
             <div className="flex flex-wrap gap-1">
@@ -4252,7 +4488,181 @@ export default function ScoreViewer({
               </div>
             </div>
           )}
-
+          <div>
+            <ToolLabel>Anotaciones</ToolLabel>
+            <div className="flex flex-wrap gap-1">
+              <ToolButton
+                title="Texto"
+                desc="Frase o indicación sobre la posición"
+                active={!!selection.text}
+                onClick={() => {
+                  setTextDraft(selection.text);
+                  setAnnotModal("text");
+                }}
+              >
+                <Icon name="text" size={16} />
+              </ToolButton>
+              <ToolButton
+                title="Letra"
+                desc="Sílaba o palabra del pulso (tecla T)"
+                active={!!selection.lyric}
+                onClick={() => {
+                  setLyricDraft(selection.lyric);
+                  setAnnotModal("lyric");
+                }}
+              >
+                <Icon name="lyrics" size={16} />
+              </ToolButton>
+              <ToolButton
+                title={selection.chordId ? `Acorde: ${chordDisplay(selection.chordId, chordNotation)}` : "Acorde"}
+                desc="Acorde mostrado sobre la posición"
+                active={!!selection.chordId}
+                onClick={() => {
+                  const s = parseChordId(selection.chordId);
+                  setChordDraft(s?.kind === "known" ? { root: s.root, quality: s.quality } : { root: null, quality: "maj" });
+                  setCustomDraft(s?.kind === "custom" ? s.text : "");
+                  setAnnotModal("chord");
+                }}
+              >
+                <Icon name="chord" size={16} />
+              </ToolButton>
+              <ToolButton
+                title="Sección"
+                desc="Título de parte (Estrofa, Estribillo, Puente…)"
+                active={!!selection.section}
+                onClick={() => {
+                  setSectionDraft(selection.section);
+                  setAnnotModal("section");
+                }}
+              >
+                <Icon name="section" size={16} />
+              </ToolButton>
+            </div>
+          </div>
+        </>
+      )}
+      {editHelp}
+    </div>
+  );
+  const barTabContent = (
+    <div className="px-3 py-3">
+      {selectionInfo}
+        <div className="mb-2">
+          <ToolLabel>Compases</ToolLabel>
+          <div className="flex flex-wrap gap-1">
+            <ToolButton
+              title="Insertar compás antes"
+              desc="Nuevo compás vacío justo antes del actual"
+              disabled={!selection?.hasBeat}
+              onClick={() => insertBarRelative("before")}
+            >
+              <Icon name="barInsertBefore" size={18} />
+            </ToolButton>
+            <ToolButton
+              title="Insertar compás después"
+              desc="Nuevo compás vacío justo después del actual"
+              disabled={!selection?.hasBeat}
+              onClick={() => insertBarRelative("after")}
+            >
+              <Icon name="barInsertAfter" size={18} />
+            </ToolButton>
+            <ToolButton
+              title="Añadir compás al final"
+              desc="Crea un compás vacío al final (también con → en el último pulso)"
+              onClick={appendBarAndSelect}
+            >
+              <Icon name="barAppend" size={18} />
+            </ToolButton>
+            <ToolButton
+              title="Eliminar el compás actual"
+              desc="Borra el compás en todas las pistas"
+              disabled={!selection?.hasBeat}
+              onClick={deleteCurrentBar}
+            >
+              <Icon name="trash" size={17} />
+            </ToolButton>
+          </div>
+          {selection?.hasBeat && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1">
+              <Tooltip label="Clave" desc="Cambia la clave desde este compás. «Heredar» quita el cambio.">
+                <span className="inline-flex items-center gap-1 rounded bg-ink-700 pl-1.5">
+                  <Icon name="clef" size={14} className="text-slate-400" />
+                  <select
+                    aria-label="Clave"
+                    className="rounded bg-ink-700 py-1 pr-1 text-xs text-slate-200"
+                    value={selection.clef}
+                    onChange={(e) => (e.target.value === "inherit" ? inheritClef() : setClef(Number(e.target.value)))}
+                  >
+                    {CLEFS.map((c) => (
+                      <option key={c.label} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                    {selection.bar !== 1 && <option value="inherit">↺ heredar</option>}
+                  </select>
+                </span>
+              </Tooltip>
+              <Tooltip label="Armadura" desc="Tonalidad (sostenidos/bemoles) desde este compás. «Heredar» quita el cambio.">
+                <span className="inline-flex items-center gap-1 rounded bg-ink-700 pl-1.5">
+                  <Icon name="keySignature" size={14} className="text-slate-400" />
+                  <select
+                    aria-label="Armadura"
+                    className="rounded bg-ink-700 py-1 pr-1 text-xs text-slate-200"
+                    value={selection.keySig}
+                    onChange={(e) =>
+                      e.target.value === "inherit" ? inheritKeySignature() : setKeySignature(Number(e.target.value))
+                    }
+                  >
+                    {KEYS.map((k) => (
+                      <option key={k.value} value={k.value}>
+                        {k.label}
+                      </option>
+                    ))}
+                    {selection.bar !== 1 && <option value="inherit">↺ heredar</option>}
+                  </select>
+                </span>
+              </Tooltip>
+              <Tooltip label="Compás (métrica)" desc="Numerador/denominador desde este compás.">
+                <span className="inline-flex items-center gap-1 rounded bg-ink-700 px-1.5 py-0.5">
+                  <Icon name="meter" size={14} className="text-slate-400" />
+                  <input
+                    type="number"
+                    min={1}
+                    max={32}
+                    aria-label="Numerador del compás"
+                    value={selection.timeNum}
+                    onChange={(e) => setTimeSignature(Number(e.target.value), selection.timeDen)}
+                    className="w-9 rounded bg-ink-800 px-1 py-0.5 text-center text-xs text-slate-200"
+                  />
+                  <span className="text-slate-500">/</span>
+                  <select
+                    aria-label="Denominador del compás"
+                    className="rounded bg-ink-800 px-1 py-0.5 text-xs text-slate-200"
+                    value={selection.timeDen}
+                    onChange={(e) => setTimeSignature(selection.timeNum, Number(e.target.value))}
+                  >
+                    {[1, 2, 4, 8, 16, 32].map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </span>
+              </Tooltip>
+              {selection.bar !== 1 && (
+                <ToolButton
+                  title="Heredar métrica anterior"
+                  desc="Quita el cambio de compás (vuelve a la métrica previa)"
+                  onClick={inheritTimeSignature}
+                >
+                  <Icon name="undo" size={15} />
+                </ToolButton>
+              )}
+            </div>
+          )}
+        </div>
+      {selection?.hasBeat && (
+        <>
           <div className="mb-2">
             <ToolLabel>Estructura</ToolLabel>
             <div className="flex flex-wrap items-center gap-1">
@@ -4387,61 +4797,59 @@ export default function ScoreViewer({
               )}
             </div>
           </div>
-
-          <div>
-            <ToolLabel>Anotaciones</ToolLabel>
-            <div className="flex flex-wrap gap-1">
-              <ToolButton
-                title="Texto"
-                desc="Frase o indicación sobre la posición"
-                active={!!selection.text}
-                onClick={() => {
-                  setTextDraft(selection.text);
-                  setAnnotModal("text");
-                }}
-              >
-                <Icon name="text" size={16} />
-              </ToolButton>
-              <ToolButton
-                title="Letra"
-                desc="Sílaba o palabra del pulso (tecla T)"
-                active={!!selection.lyric}
-                onClick={() => {
-                  setLyricDraft(selection.lyric);
-                  setAnnotModal("lyric");
-                }}
-              >
-                <Icon name="lyrics" size={16} />
-              </ToolButton>
-              <ToolButton
-                title={selection.chordId ? `Acorde: ${chordDisplay(selection.chordId, chordNotation)}` : "Acorde"}
-                desc="Acorde mostrado sobre la posición"
-                active={!!selection.chordId}
-                onClick={() => {
-                  const s = parseChordId(selection.chordId);
-                  setChordDraft(s?.kind === "known" ? { root: s.root, quality: s.quality } : { root: null, quality: "maj" });
-                  setCustomDraft(s?.kind === "custom" ? s.text : "");
-                  setAnnotModal("chord");
-                }}
-              >
-                <Icon name="chord" size={16} />
-              </ToolButton>
-              <ToolButton
-                title="Sección"
-                desc="Título de parte (Estrofa, Estribillo, Puente…)"
-                active={!!selection.section}
-                onClick={() => {
-                  setSectionDraft(selection.section);
-                  setAnnotModal("section");
-                }}
-              >
-                <Icon name="section" size={16} />
-              </ToolButton>
-            </div>
-          </div>
-        </div>
+        </>
       )}
-    </>
+    </div>
+  );
+  const trackTabContent = (() => {
+    const t = selection && selection.track >= 0 ? tracks.find((x) => x.index === selection.track) : undefined;
+    if (!t) return <p className="px-3 py-3 text-xs text-slate-500">Selecciona una nota de una pista, o clic derecho en su nombre.</p>;
+    const locked = lockedTracks.includes(t.index);
+    return (
+      <div className="px-3 py-3">
+        <p className="mb-2 flex items-center gap-2 text-sm text-slate-100">
+          <span className="h-3 w-3 shrink-0 rounded-sm ring-1 ring-black/20" style={{ background: colorOf(t.index) }} />
+          <span className="min-w-0 flex-1 truncate font-medium">{t.name}</span>
+        </p>
+        <div className="flex flex-wrap gap-1">
+          <ToolButton title="Configurar pista" desc="Nombre, color y descripción" onClick={() => setTrackModal(t.index)}>
+            <Icon name="settings" size={15} />
+          </ToolButton>
+          <ToolButton
+            title={locked ? "Desbloquear" : "Bloquear"}
+            desc="Con candado solo se admiten anotaciones (acordes, textos, letra)"
+            active={locked}
+            onClick={() => toggleLock(t.index)}
+          >
+            <Icon name={locked ? "lock" : "unlock"} size={15} />
+          </ToolButton>
+          <ToolButton title="Ver solo esta pista" onClick={() => showOnlyTrack(t.index)}>
+            <Icon name="eye" size={15} />
+          </ToolButton>
+        </div>
+      </div>
+    );
+  })();
+  const songTabContent = (
+    <div className="px-3 py-3">
+      <p className="mb-1 truncate text-sm font-medium text-slate-100">{scoreTitle}</p>
+      <button className="text-xs text-slate-400 hover:text-accent" onClick={openSettings}>
+        Título y descripción del proyecto…
+      </button>
+    </div>
+  );
+  const toolsBlockContent = (
+    <EditorPanel
+      tab={editorTab}
+      onTab={setEditorTab}
+      pinned={tabPinned}
+      onPin={setTabPinned}
+      builtIn={{ song: songTabContent, track: trackTabContent, bar: barTabContent, note: noteTabContent }}
+      sections={editorSections}
+      svc={svc}
+      sel={svc.selection()}
+      rev={postRenderTick}
+    />
   );
 
   // Bloque "Pistas": vista en lista (controles) o cronograma (cuadrados por compás).
@@ -4544,6 +4952,10 @@ export default function ScoreViewer({
             return (
               <li
                 key={t.index}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  openMenuFor({ kind: "trackName", trackIndex: t.index, clientX: e.clientX, clientY: e.clientY });
+                }}
                 className={`rounded px-1.5 py-1 ${
                   visible ? "bg-accent/10 ring-1 ring-accent/30" : "hover:bg-ink-700"
                 }`}
@@ -4888,6 +5300,16 @@ export default function ScoreViewer({
             <Icon name="scale" size={17} />
           </button>
         </Tooltip>
+        <Tooltip label="Buscar acción (Ctrl+K)" desc="Cualquier acción del editor por su nombre">
+          <button
+            className={iconBtn}
+            aria-label="Buscar acción"
+            disabled={!hasScore}
+            onClick={() => setPaletteOpen(true)}
+          >
+            <Icon name="search" size={17} />
+          </button>
+        </Tooltip>
         <InstrumentsPanel
           open={instrumentsUi.open}
           onToggle={toggleInstruments}
@@ -5120,7 +5542,7 @@ export default function ScoreViewer({
                   {frameDragW} px
                 </div>
               )}
-              <div className="musix-editing relative">
+              <div className="musix-editing relative" onContextMenu={onScoreContextMenu}>
                 <div ref={containerRef} />
                 {scalesMode &&
                   scaleBoxes.map((b, i) => (
@@ -5633,6 +6055,17 @@ export default function ScoreViewer({
             <Icon name="music" size={15} /> Transponer aquí
           </button>
         </div>
+      </Modal>
+
+      {ctxMenu && <ContextMenu {...ctxMenu} onClose={() => setCtxMenu(null)} />}
+      {paletteOpen && (
+        <CommandPalette
+          entries={paletteEntries(editorActions, { svc, sel: editorSelection() })}
+          onClose={() => setPaletteOpen(false)}
+        />
+      )}
+      <Modal open={!!extDialog} onClose={() => setExtDialog(null)} title={extDialog?.title ?? ""} width={extDialog?.width}>
+        {extDialog?.render(() => setExtDialog(null))}
       </Modal>
 
       {/* Modal: confirmar transposición por escala */}
