@@ -414,7 +414,7 @@ Cada fase se despliega y se usa antes de empezar la siguiente.
 - [ ] Pendiente para darla por cerrada: desplegar y añadir Musix como conector
       personalizado en Claude.ai y en ChatGPT.
 
-**M3 — Escritura** — **hecha en `dev` el 6 dic 2026, sin desplegar**. Detalle en
+**M3 — Escritura** — **hecha y desplegada el 6 dic 2026**. Detalle en
 [MCP.md](MCP.md#escribir).
 - [x] `apply_score_ops` con respuesta acotada (resultados, rangos tocados y extracto en
       alphaTex); `write_bars` desde alphaTex con merge a tres bandas.
@@ -428,7 +428,9 @@ Cada fase se despliega y se usa antes de empezar la siguiente.
   partitura real (216 compases, 10 pistas, 11,9 MB) en 1,7 s, sin tocar las demás pistas,
   y deshechos con `restore_version` (vuelve el mismo `etag`); y en Chrome, el aviso de
   recarga con el editor abierto, el historial y la papelera (14 comprobaciones).
-- [ ] Pendiente para darla por cerrada: desplegar y repetirlo con un cliente real.
+- En producción: guardado condicional con `If-Match` contra S3 real (el etag viejo da
+  409), historial, papelera y purga, con un proyecto de prueba ya borrado.
+- [ ] Pendiente para darla por cerrada: repetirlo con un cliente real (Claude.ai/ChatGPT).
 
 **M4 — Ficheros y audio**
 - [ ] Importación (`create_upload_link`, `import_from_url`) y exportación con enlace firmado.
